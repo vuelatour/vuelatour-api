@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { SupabaseService } from '../supabase/supabase.service';
+import { esDocumentoSeguro } from '../../common/poliza-vencida.util';
 import {
   AmbitoDocumento,
   EstadoVencimiento,
@@ -369,6 +370,52 @@ export class ExpirationsService {
         id: v.id,
         tipo_nombre: v.tipo?.nombre ?? 'Documento',
       });
+    }
+    return out;
+  }
+
+  /**
+   * Vigencia más lejana del documento «Seguro» de cada avión en «Permisos y
+   * licencias» (3-dic-2026, 0.0.156). Solo la usa el semáforo para REDACTAR
+   * la razón «póliza de seguro vencida» (`razonPolizaVencida`): si el
+   * documento ya está vigente, lo que falta es la póliza de la tarjeta
+   * «Seguros». NUNCA decide el apto. Best-effort: si la lectura falla
+   * devuelve el mapa vacío (la razón sale sin citar el documento) — un texto
+   * de apoyo no puede tumbar la ficha ni la lista de aviones.
+   */
+  async vigenciaDocumentoSeguro(
+    aeronaveIds: string[],
+  ): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    if (aeronaveIds.length === 0) return out;
+    try {
+      const { data, error } = await this.supabase.service
+        .from('vencimiento')
+        .select('aeronave_id, tipo_documento_id, fecha_vencimiento')
+        .is('deleted_at', null)
+        .in('aeronave_id', aeronaveIds)
+        .not('fecha_vencimiento', 'is', null);
+      if (error) throw new Error(error.message);
+      const rows = (data ?? []) as Array<{
+        aeronave_id: string | null;
+        tipo_documento_id: string;
+        fecha_vencimiento: string | null;
+      }>;
+      const tipos = await this.loadTipos(rows.map((r) => r.tipo_documento_id));
+      for (const r of rows) {
+        if (!r.aeronave_id || !r.fecha_vencimiento) continue;
+        if (!esDocumentoSeguro(tipos.get(r.tipo_documento_id)?.nombre)) {
+          continue;
+        }
+        if (r.fecha_vencimiento > (out.get(r.aeronave_id) ?? '')) {
+          out.set(r.aeronave_id, r.fecha_vencimiento);
+        }
+      }
+    } catch (e) {
+      this.logger.warn(
+        `vigenciaDocumentoSeguro: no se pudo leer (${(e as Error).message})`,
+      );
+      return new Map();
     }
     return out;
   }

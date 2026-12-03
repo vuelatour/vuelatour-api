@@ -82,6 +82,7 @@ import {
 import { aplicarCas, conflictoVersion } from '../../common/version-cas.util';
 import { clientRequestIdEnUso } from '../../common/client-request-id.util';
 import { SEGUNDOS_URL_MINIATURA } from '../../common/url-firmada.util';
+import { razonPolizaVencida } from '../../common/poliza-vencida.util';
 import {
   construirTiras,
   resolverTirasSolicitadas,
@@ -449,8 +450,19 @@ export class AircraftService {
       razones.push(`TBO agotado: ${c.tipo} ${c.posicion} (${c.numero_serie})`);
     for (const s of discrepanciasAltas)
       razones.push(`Discrepancia ALTA sin resolver: ${s.descripcion}`);
-    if (polizaVencida)
-      razones.push(`Póliza de seguro vencida (${ultimaVigencia})`);
+    if (polizaVencida && ultimaVigencia) {
+      // La razón dice DÓNDE se corrige (0.0.156, caso XA-VGV): el seguro
+      // vive en dos lugares de la ficha y solo se había renovado uno. La
+      // lectura extra corre SOLO con la póliza vencida.
+      const documentos = await this.documentoSeguroDe([id]);
+      razones.push(
+        razonPolizaVencida({
+          vigenteHasta: ultimaVigencia,
+          hoy: hoyPoliza,
+          documentoSeguroVence: documentos.get(id) ?? null,
+        }),
+      );
+    }
 
     // Próximo servicio por horas: MISMA regla que tacometroHistorial
     // (this.proximoServicio sobre el programa cíclico del avión), enriquecida
@@ -1186,9 +1198,24 @@ export class AircraftService {
       const hasta = (seg.vigente_hasta as string | null) ?? '';
       if (hasta > (vigencias.get(avionId) ?? '')) vigencias.set(avionId, hasta);
     }
-    for (const [avionId, hasta] of vigencias) {
-      if (hasta && hasta < hoy) {
-        marca(avionId, `Póliza de seguro vencida (${hasta})`);
+    const polizasVencidas = [...vigencias].filter(
+      ([, hasta]) => hasta && hasta < hoy,
+    );
+    if (polizasVencidas.length > 0) {
+      // Misma razón que la ficha (`razonPolizaVencida`, 0.0.156): dice dónde
+      // se corrige. UNA lectura para todos, y solo si hay alguna vencida.
+      const documentos = await this.documentoSeguroDe(
+        polizasVencidas.map(([avionId]) => avionId),
+      );
+      for (const [avionId, hasta] of polizasVencidas) {
+        marca(
+          avionId,
+          razonPolizaVencida({
+            vigenteHasta: hasta,
+            hoy,
+            documentoSeguroVence: documentos.get(avionId) ?? null,
+          }),
+        );
       }
     }
     return out;
@@ -1902,6 +1929,19 @@ export class AircraftService {
     return new Date().toLocaleDateString('en-CA', {
       timeZone: 'America/Cancun',
     });
+  }
+
+  /**
+   * Vigencia del documento «Seguro» de «Permisos y licencias» por avión, solo
+   * para REDACTAR la razón de la póliza vencida. Nunca lanza: sin el dato la
+   * razón sale sin citar el documento y el semáforo decide igual.
+   */
+  private async documentoSeguroDe(ids: string[]): Promise<Map<string, string>> {
+    try {
+      return await this.expirations.vigenciaDocumentoSeguro(ids);
+    } catch {
+      return new Map();
+    }
   }
 
   /** Horas actuales (último Hobbs) de un avión = máximo tacómetro registrado. */

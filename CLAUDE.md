@@ -14541,6 +14541,41 @@ PartialType(CreateEscalaDto)`), así que son operación tanto como el
        «Al-7407», «AI-7407», «ai 7407», «fact 7407», «vip 7407»; el ruido
        que no entra; el monto sigue igual).
 
+150. **«NO APTO · PÓLIZA DE SEGURO VENCIDA» DICE DÓNDE SE CORRIGE (3-dic-2026,
+     API 0.0.156, SIN migración; la REGLA no cambió).** Reporte de la oficina
+     con la ficha del XA-VGV: «aquí aparece como no apto pero más abajo en la
+     sección del seguro se modificó desde hace un mes». El seguro de un avión
+     vive en DOS lugares de la ficha y solo se había renovado uno: el
+     documento «Seguro» (crítico) de «Permisos y licencias» (`vencimiento`,
+     actualizado el 12-nov a 24/10/2027) y la póliza de la tarjeta «Seguros»
+     (`aeronave_seguro`, que siguió en 25/10/2026 hasta el 1-dic). El semáforo
+     lee los dos (suman, no se pisan) y la razón decía solo «Póliza de seguro
+     vencida (2026-10-25)»: el avión estuvo «No apto» cinco semanas con el
+     seguro vigente.
+     - Fuente única PURA `common/poliza-vencida.util.ts` (spec):
+       `razonPolizaVencida({vigenteHasta, hoy, documentoSeguroVence})` ⇒
+       «Póliza de seguro vencida el 25/10/2026: actualiza su vigencia en la
+       tarjeta «Seguros» del avión» o, si el documento «Seguro» ya está
+       vigente, «…en la tarjeta «Seguros». En «Permisos y licencias» el
+       Seguro ya vence el 24/10/2027: falta actualizar la vigencia de la
+       póliza en «Seguros»». Fecha DD/MM/AAAA (invariante 120). La usan la
+       ficha (`metrics`) y la lista / el detalle (`aptitudBulk`).
+     - `ExpirationsService.vigenciaDocumentoSeguro(ids)`: la vigencia más
+       lejana del documento cuyo tipo `esDocumentoSeguro` («Seguro», «Póliza
+       de seguro…»; NO «VoBo 2 Prima poliza AFAC»). Solo REDACTA: nunca
+       decide el apto. Best-effort (falla ⇒ mapa vacío) y se lee SOLO cuando
+       alguna póliza está vencida: en el día a día, cero consultas extra.
+     - **Decisión ABIERTA (del cliente)**: dejar un solo lugar para el seguro
+       o que el semáforo tome la fecha más lejana de los dos. Hoy una póliza
+       vencida deja «No apto» aunque el documento esté vigente, a propósito
+       (semáforo de seguridad). Al 3-dic-2026 dos aviones tienen fechas
+       distintas en los dos lugares: N4142R (póliza 18/03/2027, documento
+       28/08/2027) y N990GG (13/08/2027 vs 28/08/2027).
+     - Specs: `common/poliza-vencida.util.spec.ts` y
+       `aircraft/aircraft.service.poliza-vencida.spec.ts` (sigue «No apto»,
+       el texto, una sola lectura y solo con la póliza vencida; un fallo de
+       esa lectura no tumba el semáforo).
+
 ## Convenciones NestJS
 
 - **Orden de rutas**: las rutas literales (`taco-live`, `descansos`,
