@@ -2610,7 +2610,73 @@ export class ConciliacionService {
     };
   }
 
-  private async ejecutarImport(
+  /**
+   * Cola de importaciones POR CUENTA (3-dic-2026, API 0.0.158, invariante
+   * 152): la última importación en curso de cada cuenta. Ver
+   * `enSeriePorCuenta`.
+   */
+  private readonly importacionEnCurso = new Map<string, Promise<unknown>>();
+
+  /**
+   * UNA IMPORTACIÓN A LA VEZ POR CUENTA. El dedupe lee lo que ya está en la
+   * base y después inserta: dos importaciones de la MISMA cuenta que corren
+   * a la vez leen las dos «no está» e insertan las dos. Pasó el 25-nov-2026
+   * (GASTOS GNRAL): un doble clic en «Importar» mandó el mismo estado de
+   * cuenta dos veces con 1.4 s de diferencia y los 24 movimientos nuevos
+   * entraron repetidos («el sistema está duplicando gastos»; $31,628.83 de
+   * cargos de AEROTRON aparecieron dos veces). Aquí la segunda ESPERA a que
+   * termine la primera y entonces sí la ve: sale como «N duplicados».
+   *
+   * Candado EN MEMORIA: basta porque el API corre en UNA réplica (mismo
+   * supuesto que el programa de servicio, invariante 21). Un índice único
+   * no sirve: dos cargos iguales el mismo día pueden ser legítimos. Si la
+   * primera falla, la segunda corre igual. La entrada se suelta al terminar.
+   */
+  private async enSeriePorCuenta<T>(
+    cuentaId: string,
+    alEsperar: () => Promise<void>,
+    tarea: () => Promise<T>,
+  ): Promise<T> {
+    const anterior = this.importacionEnCurso.get(cuentaId);
+    const turno = (async () => {
+      if (anterior) {
+        await alEsperar().catch(() => undefined);
+        await anterior.catch(() => undefined);
+      }
+      return tarea();
+    })();
+    const marca = turno.catch(() => undefined);
+    this.importacionEnCurso.set(cuentaId, marca);
+    try {
+      return await turno;
+    } finally {
+      if (this.importacionEnCurso.get(cuentaId) === marca) {
+        this.importacionEnCurso.delete(cuentaId);
+      }
+    }
+  }
+
+  private ejecutarImport(
+    dto: ImportarMovimientosDto,
+    userId: string,
+    onProgress: (
+      progreso: number,
+      paso: string,
+      parcial?: Record<string, unknown>,
+    ) => Promise<void>,
+  ): Promise<ResultadoImportacion> {
+    return this.enSeriePorCuenta(
+      dto.cuenta_bancaria_id,
+      () =>
+        onProgress(
+          2,
+          'Esperando a que termine otra importación de esta misma cuenta…',
+        ),
+      () => this.ejecutarImportEnTurno(dto, userId, onProgress),
+    );
+  }
+
+  private async ejecutarImportEnTurno(
     dto: ImportarMovimientosDto,
     userId: string,
     onProgress: (

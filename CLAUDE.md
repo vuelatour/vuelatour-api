@@ -14625,6 +14625,56 @@ PartialType(CreateEscalaDto)`), así que son operación tanto como el
        con marcados; las demás filas byte a byte; sin pareja ⇒ `[]`; lectura
        fallida ⇒ sin llaves).
 
+152. **UNA IMPORTACIÓN DEL ESTADO DE CUENTA A LA VEZ POR CUENTA (3-dic-2026,
+     API 0.0.158, SIN migración).** Reporte de la oficina: «como cada mes, los
+     movimientos en el estado de cuenta se están repitiendo… casi nos da un
+     infarto con 31K que estaban perdidos, pero el sistema está DUPLICANDO
+     GASTOS» (cinco cargos de AEROTRON por $31,628.83 aparecían dos veces: uno
+     conciliado y otro «Pendiente · Sin candidato», con la MISMA descripción y
+     referencia).
+     - **Causa (medida en prod)**: el 25-nov-2026 a las 11:25 el mismo archivo
+       de GASTOS GNRAL (61 líneas) entró en DOS jobs creados con **1.4 s** de
+       diferencia (`conciliacion_import_job` 11:25:16.984 y 11:25:18.346, mismo
+       usuario): un doble clic en «Importar», porque el botón del panel solo se
+       bloqueaba al contestar el servidor. El dedupe lee lo previo y DESPUÉS
+       inserta, así que los dos jobs leyeron «no está» y los dos insertaron los
+       mismos 24 movimientos nuevos (24 + 24; 37 duplicados cada uno). El 1-dic
+       hubo otro par con 1.9 s (afirme) que no duplicó por suerte: el primero
+       ya había insertado. En toda la tabla es el ÚNICO incidente de este tipo.
+       No es el dedupe del invariante 7 (las leyendas eran idénticas): nunca
+       llegó a compararlas.
+     - **Arreglo**: `ConciliacionService.enSeriePorCuenta` — `ejecutarImport`
+       (camino de `importar` y del job) corre EN SERIE por
+       `cuenta_bancaria_id`. La segunda importación espera a la primera (su job
+       dice «Esperando a que termine otra importación de esta misma cuenta…») y
+       entonces sí ve lo insertado: sale como «N duplicados», 0 importados.
+       Cuentas distintas no se esperan. Si la primera falla, la segunda corre
+       igual y el candado se suelta siempre.
+     - **Candado EN MEMORIA**: basta porque el API corre en UNA réplica (mismo
+       supuesto que el invariante 21). Si algún día hay más de una, hay que
+       moverlo a la base (advisory lock o un job «en curso» único por cuenta).
+       Un índice único sobre el movimiento NO sirve: dos cargos idénticos el
+       mismo día pueden ser legítimos (multiconjunto del invariante 7).
+     - **Panel** (`import-dialog.tsx`): «Importar» se bloquea desde el PRIMER
+       clic (`enviando` + ref), no al llegar la respuesta.
+     - **Lo que dejó el incidente** (NO se tocó ningún dato): de los 24 pares,
+       la oficina ya omitió 18; 2 siguen con las dos copias pendientes
+       ($1,406.30 Bruces Custom Covers y el abono de $150,000.00) y en 4 las
+       DOS copias quedaron ligadas a un gasto ($24,020.98): para tres se
+       capturó un gasto nuevo contra el cargo repetido ($11,925.31 y $9,900.67
+       el 3-dic, $1,995.00 el 26-nov) y en el de $200.00 el cargo repetido se
+       llevó el gasto del 27-nov y el cargo real del 27-nov se cruzó solo con
+       otro gasto. Regla de la oficina (Diego, 3-dic): **todo lo duplicado se
+       resuelve con «Omitir de la conciliación»**, nunca capturando un gasto.
+     - Cómo reconocerlo: dos filas con la misma cuenta, fecha, tipo, monto,
+       descripción, referencia y `orden_archivo`, distinto `estado_cuenta_id`
+       y `created_at` a segundos; y dos `conciliacion_import_job` de la misma
+       cuenta creados con segundos de diferencia.
+     - Spec: `conciliacion.service.import-serie.spec.ts` (CONTROL: sin el
+       candado dos importaciones a la vez dejan 10 filas; con él, 5 y «5
+       duplicados»; tres a la vez; cuentas distintas; orden, aviso de espera y
+       liberación tras un error).
+
 ## Convenciones NestJS
 
 - **Orden de rutas**: las rutas literales (`taco-live`, `descansos`,
