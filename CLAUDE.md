@@ -14576,6 +14576,55 @@ PartialType(CreateEscalaDto)`), así que son operación tanto como el
        el texto, una sola lectura y solo con la póliza vencida; un fallo de
        esa lectura no tumba el semáforo).
 
+151. **«¿DUPLICADO?»: CON CUÁL GASTO SE PARECE (3-dic-2026, API 0.0.157, SIN
+     migración; la regla que MARCA no cambió).** Pedido de la oficina
+     resolviendo el pre-cierre («Posibles gastos duplicados sin resolver», 72
+     por revisar): «¿hay manera de que nos salga con cuál gasto lo está
+     relacionando? Así es más fácil compararlos y, si sí está duplicado, ver
+     cuál es el correcto». `gasto.duplicado_sospechado` es SOLO una bandera
+     que se enciende al capturar (`looksLikeDuplicate`): no guarda con quién
+     chocó, y solo la lleva el que se capturó DESPUÉS (su pareja no sale
+     marcada ni aparece en la pestaña «Duplicados»).
+     - **Se vuelve a aplicar la regla al LEER**: `GET /v1/expenses` añade a
+       cada fila marcada los ADITIVOS `parecidos` (hasta `PARECIDOS_MAX` = 5
+       fichas) y `parecidos_total`. Fuente única PURA
+       `expenses/gastos-parecidos.util.ts` (spec): misma moneda y mismo monto
+       al centavo y (a) mismo proveedor a ±7 días ⇒ `MISMO_PROVEEDOR`, o
+       (b) misma categoría a ±3 días cuando ALGUNO de los dos no tiene
+       proveedor ⇒ `MISMA_CATEGORIA` (la regla de las capturas de la app;
+       cubre al que la oficina le puso proveedor después). Dos proveedores
+       DISTINTOS nunca son parecidos. Las ventanas (`DUP_DIAS_CON_PROVEEDOR`,
+       `DUP_DIAS_SIN_PROVEEDOR`) viven ahí y `looksLikeDuplicate` las importa:
+       si cambia la regla del alta, cambia en ese archivo. Orden: el más
+       cercano en fecha, luego el capturado más cerca en el tiempo, luego id.
+     - **La ficha** (`GastoParecido`): id, fecha, monto, moneda, categoría,
+       medio y terminación, proveedor, lugar, primera línea de la nota,
+       matrícula, vuelo (`vuelo_id`, `vuelo_folio`), quién y cuándo lo capturó
+       (`capturado_en ?? created_at`), origen, `conciliado`,
+       `duplicado_sospechado` (el parecido también está marcado),
+       `estatus_comprobante`, `foto_url` (el panel la firma para comparar los
+       dos tickets), `folio_ticket`, `motivo` y `dias` (−2 = dos días antes).
+     - **Lectura en lote** (`ExpensesService.anexarParecidos`): UNA consulta
+       por página (`monto in (montos de los marcados)` y ±7 días de sus
+       fechas, paginada de 1,000 en 1,000); sin marcados en la página no se
+       lee nada. En prod (3-dic) el universo para los 77 marcados desde
+       septiembre son 293 gastos. Presentación pura: si la lectura falla o
+       pasa de 5,000 filas, la fila sale SIN las llaves (el panel no afirma
+       nada), nunca con un 500.
+     - **Contrato**: llave AUSENTE = no se sabe (API previo o lectura
+       fallida); `parecidos: []` = hoy no hay otro igual (la pareja se borró o
+       se corrigió) y el panel lo dice. En prod, de los 77 marcados: 31 con
+       una pareja, 17 con 2 a 5, 20 con más de 5 (montos que se repiten, como
+       propinas de $100) y 9 sin ninguna.
+     - **Nunca decide**: no borra, no liga y no apaga la bandera. «No es
+       duplicado» sigue siendo de la persona (`PATCH` con
+       `duplicado_sospechado: false`).
+     - Specs: `expenses/gastos-parecidos.util.spec.ts` (la regla, el orden,
+       el tope, la ficha, el rango de lectura) y
+       `expenses/expenses.service.parecidos.spec.ts` (una sola lectura y solo
+       con marcados; las demás filas byte a byte; sin pareja ⇒ `[]`; lectura
+       fallida ⇒ sin llaves).
+
 ## Convenciones NestJS
 
 - **Orden de rutas**: las rutas literales (`taco-live`, `descansos`,

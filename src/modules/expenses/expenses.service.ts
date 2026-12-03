@@ -330,6 +330,12 @@ import type {
   UpdateGastoDto,
   UpdateTarifaAerodromoDto,
 } from './dto/expenses.dto';
+import {
+  DUP_DIAS_CON_PROVEEDOR,
+  DUP_DIAS_SIN_PROVEEDOR,
+  parecidosDe,
+  rangoDeLectura,
+} from './gastos-parecidos.util';
 
 const COLS =
   'id, vuelo_id, aeronave_id, escala_id, usuario_captura_id, categoria, monto, propina, moneda, tc_gasto, fecha_gasto, proveedor_id, medio_pago, tarjeta_terminacion, cuenta_bancaria_id, litros, tipo_combustible, lugar, fecha_hora_carga, estatus_comprobante, estatus_facturacion, foto_url, valor_ia_extraido, conciliado, duplicado_sospechado, folio_ticket, origen, factura_recibida_id, notas, requiere_visto_bueno, visto_bueno_por, visto_bueno_at, verificado_por, verificado_at, compra_id, compra_rol, capturado_en, created_at, updated_at, es_pago_operador_externo';
@@ -407,8 +413,16 @@ const MEDIOS_PAGO_BANCARIOS: readonly string[] = MEDIOS_BANCARIOS;
 /** Ventana en días para considerar dos gastos como posible duplicado.
  *  Ampliada de 3→7 (con proveedor) y 1→3 (sin proveedor) en ago 2026: el
  *  mismo ticket capturado "días después" por otra persona se escapaba. */
-const DUP_DAYS = 7;
-const DUP_DAYS_SIN_PROVEEDOR = 3;
+const DUP_DAYS = DUP_DIAS_CON_PROVEEDOR;
+const DUP_DAYS_SIN_PROVEEDOR = DUP_DIAS_SIN_PROVEEDOR;
+
+/** Lo que se lee de cada gasto PARECIDO a uno marcado «¿Duplicado?»
+ *  (0.0.157): lo necesario para compararlos sin abrir el otro. */
+const PARECIDO_COLS =
+  'id, monto, moneda, fecha_gasto, categoria, proveedor_id, medio_pago, tarjeta_terminacion, lugar, notas, vuelo_id, conciliado, duplicado_sospechado, estatus_comprobante, foto_url, folio_ticket, origen, capturado_en, created_at, proveedor:proveedor!proveedor_id(nombre), aeronave:aeronave!aeronave_id(matricula), captura:usuario!usuario_captura_id(nombre), vuelo:vuelo!vuelo_id(folio)';
+/** Página y tope de esa lectura: pasado el tope no se anota nada. */
+const PARECIDOS_PAGINA = 1000;
+const PARECIDOS_UNIVERSO_TOPE = 5000;
 
 /** Tramo al que se enlaza un gasto, con su avión YA resuelto con herencia
  *  (`escala.aeronave_id ?? vuelo.aeronave_id`) — regla B 28-ago-2026. */
@@ -1351,6 +1365,9 @@ export class ExpensesService {
     // ADITIVO (16-oct-2026, invariante 87): cuántas facturas recibidas
     // amparan cada gasto («Facturada · 5»).
     await this.anexarConteoFacturas(rows);
+    // ADITIVO (3-dic-2026, invariante 151): con cuáles gastos se parece
+    // cada «¿Duplicado?» (`parecidos`, `parecidos_total`).
+    await this.anexarParecidos(rows);
     // ADITIVO (13-oct-2026, invariante 66): la TUA que separa la LECTURA de
     // la IA, ignorando la de la oficina («La IA detectó una TUA de $X»).
     // Puro, sin consulta.
@@ -1447,6 +1464,62 @@ export class ExpensesService {
       r.monto_vinculado = ligado;
       r.faltante = faltanteDe(Number(r.monto), ligado);
       r.parcial = r.conciliado !== true;
+    }
+  }
+
+  /**
+   * `parecidos` / `parecidos_total` (ADITIVOS, 3-dic-2026, invariante 151):
+   * con cuáles gastos se parece HOY cada fila marcada «¿Duplicado?». La
+   * bandera no guarda con quién chocó y solo la lleva el capturado después,
+   * así que la oficina no podía compararlos. Se vuelve a aplicar la regla
+   * del alta (`gastos-parecidos.util`, PURO) sobre UNA lectura por página
+   * (los montos de los marcados, ±7 días de sus fechas); sin marcados no se
+   * lee nada. `parecidos: []` = «ya no hay otro igual» (se borró o se
+   * corrigió). Es presentación: si la lectura falla o rebasa el tope, la
+   * fila sale SIN las llaves (el panel no afirma nada), nunca con un 500.
+   */
+  private async anexarParecidos(
+    rows: Array<Record<string, unknown>>,
+  ): Promise<void> {
+    const marcados = rows.filter((r) => r.duplicado_sospechado === true);
+    if (marcados.length === 0) return;
+    const rango = rangoDeLectura(marcados);
+    if (!rango) return;
+    const universo: Array<Record<string, unknown>> = [];
+    try {
+      for (let desde = 0; ; desde += PARECIDOS_PAGINA) {
+        const { data, error } = await this.supabase.service
+          .from('gasto')
+          .select(PARECIDO_COLS)
+          .in('monto', rango.montos)
+          .gte('fecha_gasto', rango.desde)
+          .lte('fecha_gasto', rango.hasta)
+          .order('fecha_gasto', { ascending: true })
+          .order('id', { ascending: true })
+          .range(desde, desde + PARECIDOS_PAGINA - 1);
+        if (error) throw new Error(error.message);
+        const pagina = (data ?? []) as unknown as Array<
+          Record<string, unknown>
+        >;
+        universo.push(...pagina);
+        if (pagina.length < PARECIDOS_PAGINA) break;
+        if (universo.length >= PARECIDOS_UNIVERSO_TOPE) {
+          this.logger.warn(
+            `Parecidos de duplicados: más de ${PARECIDOS_UNIVERSO_TOPE} gastos por revisar; no se anota nada`,
+          );
+          return;
+        }
+      }
+    } catch (err) {
+      this.logger.warn(
+        `No se pudieron leer los parecidos de los duplicados: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return;
+    }
+    for (const r of marcados) {
+      const { parecidos, total } = parecidosDe(r, universo);
+      r.parecidos = parecidos;
+      r.parecidos_total = total;
     }
   }
 
