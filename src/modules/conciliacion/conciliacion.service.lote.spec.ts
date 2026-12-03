@@ -1290,6 +1290,124 @@ describe('GET movimientos/:id/gastos-candidatos', () => {
     expect(a.candidatos).toEqual([]);
   });
 
+  // 3-dic-2026 (API 0.0.154) · reporte de la oficina con el cargo REAL:
+  // «Aún no puedo conciliar con número de factura, no los encuentra el motor
+  // de búsqueda… solo los encuentra si pongo el monto». La factura está en
+  // las NOTAS de los dos gastos (una factura, dos vuelos).
+  describe('NÚMERO DE FACTURA en las NOTAS del gasto (caso real 7407)', () => {
+    const mundo7407 = () => {
+      const db = mundo();
+      db.vuelo.push(
+        { id: 'v-483', folio: 483, aeronave_id: 'av-n41' },
+        { id: 'v-445', folio: 445, aeronave_id: 'av-n41' },
+        { id: 'v-503', folio: 503, aeronave_id: 'av-n41' },
+      );
+      db.movimiento_bancario.push(
+        cargo('m5602', 5602.8, {
+          fecha: '2026-11-03',
+          descripcion:
+            'SCN TRANSF. INTERBANCARIA SPEI BANORTE fact vip 7407 VIP SERVICIOS AEREOS EJECUTIVO S SA',
+        }),
+      );
+      const nov = (
+        id: string,
+        monto: number,
+        folio: number,
+        notas: string,
+        fecha = '2026-11-03',
+      ) => saesa(id, monto, folio, { fecha_gasto: fecha, notas });
+      db.gasto.push(
+        nov('g483', 2801.4, 483, 'Factura Al-7407'),
+        nov('g445', 2801.4, 445, 'Factura Al - 7407'),
+        nov('g503', 2801.4, 503, 'Factura AI-7415', '2026-11-09'),
+        // Ruido: el número dentro de otro, como importe y junto a una fecha.
+        nov('g-ruido-a', 900, 503, 'ref 174070 pago $7407.50', '2026-11-05'),
+        nov(
+          'g-ruido-b',
+          901,
+          503,
+          'Pagado 07/11/2026 ticket 74071',
+          '2026-11-05',
+        ),
+      );
+      return db;
+    };
+    const idsDe = (r: { candidatos: Array<{ id: string }> }) =>
+      r.candidatos.map((c) => c.id).sort();
+
+    it('«7407» (solo el número) trae los DOS gastos de la factura — antes, ninguno', async () => {
+      const { svc, log } = armar(mundo7407());
+      const r = await svc.gastosCandidatosDeMovimiento('m5602', { q: '7407' });
+      expect(idsDe(r)).toEqual(['g445', 'g483']);
+      // Se leyó por las NOTAS, aparte del monto y del folio capturado.
+      expect(
+        log.some(
+          (q) =>
+            q.tabla === 'gasto' && q.texto.includes('or:notas.ilike.*7407*'),
+        ),
+      ).toBe(true);
+      // Los dos llevan la ★ del concepto del banco (también el del guion suelto).
+      expect(r.candidatos.map((c) => c.coincide_factura)).toEqual([true, true]);
+      expect(r.factura_concepto).toMatchObject({
+        texto: 'Factura 7407',
+        pista: 'VIP',
+      });
+    });
+
+    it('lo que la oficina LEE en el renglón también sirve: «Al-7407», «AI-7407», «ai 7407», «fact 7407», «Factura Al - 7407», «vip 7407»', async () => {
+      const { svc } = armar(mundo7407());
+      for (const q of [
+        'Al-7407',
+        'AI-7407',
+        'ai 7407',
+        'fact 7407',
+        'Factura Al - 7407',
+        'vip 7407',
+        '#7407',
+      ]) {
+        const r = await svc.gastosCandidatosDeMovimiento('m5602', { q });
+        expect([q, idsDe(r)]).toEqual([q, ['g445', 'g483']]);
+      }
+    });
+
+    it('otro número no los trae, y el ruido (dentro de otro número, importe, fecha) nunca entra', async () => {
+      const { svc } = armar(mundo7407());
+      const otro = await svc.gastosCandidatosDeMovimiento('m5602', {
+        q: '7415',
+      });
+      expect(idsDe(otro)).toEqual(['g503']);
+      const nada = await svc.gastosCandidatosDeMovimiento('m5602', {
+        q: '7408',
+      });
+      expect(nada.candidatos).toEqual([]);
+    });
+
+    it('el MONTO sigue igual («2801», «2801.40») y sin búsqueda los dos de la factura van primero', async () => {
+      const { svc, log } = armar(mundo7407());
+      const m = await svc.gastosCandidatosDeMovimiento('m5602', { q: '2801' });
+      expect(idsDe(m)).toEqual(['g445', 'g483', 'g503']);
+      const d = await svc.gastosCandidatosDeMovimiento('m5602', {
+        q: '2801.40',
+      });
+      expect(idsDe(d)).toEqual(['g445', 'g483', 'g503']);
+      // Con decimales NO es un folio: ni una lectura por notas.
+      const antes = log.filter((q) =>
+        q.texto.includes('notas.ilike.*2801'),
+      ).length;
+      expect(antes).toBe(1); // solo la de «2801» (entero)
+      const sin = await svc.gastosCandidatosDeMovimiento('m5602', {});
+      expect(
+        sin.candidatos
+          .slice(0, 2)
+          .map((c) => c.id)
+          .sort(),
+      ).toEqual(['g445', 'g483']);
+      expect(sin.candidatos.slice(0, 2).every((c) => c.coincide_factura)).toBe(
+        true,
+      );
+    });
+  });
+
   it('un patrón con comas/paréntesis no rompe el `or` (patronIlikeSeguro)', async () => {
     const { svc, log } = armar(mundo());
     await svc.gastosCandidatosDeMovimiento('m8404', { q: 'a,b(c)' });
@@ -2256,10 +2374,18 @@ describe('GASTO NO BANCARIO con justificación (6-oct-2026, API 0.0.63)', () => 
       (q) => q.tabla === 'gasto' && q.texto.includes('eq:conciliado'),
     );
     // Desde el 0.0.119 un ENTERO («212») lee ADEMÁS los folios que terminan
-    // así, con el MISMO filtro del universo (por eso son 2 con `neq`).
+    // así, con el MISMO filtro del universo, y desde el 0.0.154 TAMBIÉN las
+    // notas que citan ese número (por eso son 3 con `neq`).
     expect(
       lecturas.filter((q) => q.texto.includes('neq:medio_pago')),
-    ).toHaveLength(2);
+    ).toHaveLength(3);
+    expect(
+      lecturas.filter(
+        (q) =>
+          q.texto.includes('neq:medio_pago') &&
+          q.texto.includes('or:notas.ilike.*212*'),
+      ),
+    ).toHaveLength(1);
     expect(
       lecturas.filter(
         (q) =>

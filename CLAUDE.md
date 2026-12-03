@@ -14477,6 +14477,55 @@ PartialType(CreateEscalaDto)`), así que son operación tanto como el
        manager», `57014`, `PGRST003`); `/v1/version` respondía y `/v1/health`
        se colgaba 30 s.
 
+149. **EL NÚMERO DE LA FACTURA TAMBIÉN SE BUSCA EN LAS NOTAS DEL GASTO
+     (3-dic-2026, API 0.0.154, SIN migración).** Reporte de la oficina con
+     dos capturas de «Vincular gasto»: «Aún no puedo conciliar con número de
+     factura, no los encuentra el motor de búsqueda… los gastos sí están en
+     el sistema, solo los encuentra si pongo el monto». Cargo de $5,602.80
+     del 3-nov («SPEI BANORTE fact vip 7407 VIP SERVICIOS AEREOS…») que pagó
+     DOS gastos de $2,801.40 con la factura en sus NOTAS («Factura Al-7407»
+     y «Factura Al - 7407»): es donde el propio sistema pide capturarla
+     cuando una factura ampara varios gastos (el folio del gasto es único).
+     En prod, de los 13 gastos de $2,801.40 de esas semanas NINGUNO trae
+     `folio_ticket` y solo 4 una factura recibida.
+     - **Causa**: la búsqueda numérica del 0.0.119 (invariante 40) trataba
+       «7407» como monto [7407, 7408) y como `folio_ticket` / factura
+       recibida que TERMINA en esos dígitos; las notas solo se leían con una
+       búsqueda de TEXTO, y ahí «AI-7407» (i mayúscula) no encuentra
+       «Al-7407» (ele minúscula): en las notas de prod hay de las dos.
+     - **Regla nueva** (helpers PUROS en `gastos-candidatos.util.ts`, con
+       spec): `sinClaveFactura` quita «fact / factura / pre factura» del
+       inicio de `q`; `folioDeBusqueda` reconoce un entero de ≥ 3 dígitos o
+       un texto que TERMINA en UNA sola tira de 3–8 dígitos precedida solo de
+       letras y separadores («AI-7407», «Al - 7407», «ai 7407», «vip 7407»,
+       «#7407»; no «2801.40», «N621TX», una fecha ni dos números);
+       `notasCitanNumero` exige el número COMPLETO en la nota (no dentro de
+       otro número, de un importe «$7407.50» / «1,407.00» ni de una fecha;
+       los ceros a la izquierda no importan).
+       `ConciliacionService.gastosConFolioEnNotas` lee el universo de
+       siempre (`leerUniversoGastos` con `notas.ilike.*NNNN*`, solo dígitos)
+       en UNA lectura aparte, filtra en memoria y se une por id (`unirPorId`;
+       nunca `.or(and(…))`), en «Vincular gasto» de un cargo y de varios
+       cargos. Es SUMA: el monto, el folio capturado y el texto siguen
+       igual. Solo trae candidatos a la lista: nunca liga ni preselecciona.
+     - **La ★ con el guion suelto**: `facturaDeConcepto` (invariante 69)
+       salta un «-» suelto entre la clave o la serie y el número, así
+       «Factura Al - 7407» se lee igual que «Factura Al-7407» (antes solo uno
+       de los dos gastos llevaba ★).
+     - **Panel** (`avisoFacturaEnCandidatos`, opción `conBusqueda`): con una
+       búsqueda activa el cuadro ya no afirma «Ningún gasto tiene capturada
+       la factura 7407» (la lista que recibe es la FILTRADA); dice «Ninguno
+       de los gastos de esta búsqueda…».
+     - **Costo**: una lectura más de `gasto` por búsqueda que sea un número
+       de factura. **Límite conocido**: un número corto también trae notas
+       que lo citan por otra razón («vlo 483»); es un filtro para una
+       persona, que confirma el monto antes de vincular.
+     - Specs: `gastos-candidatos.util.spec.ts` («NÚMERO DE FACTURA en las
+       notas»), `factura-concepto.util.spec.ts` (guion suelto) y
+       `conciliacion.service.lote.spec.ts` (caso real 7407: «7407»,
+       «Al-7407», «AI-7407», «ai 7407», «fact 7407», «vip 7407»; el ruido
+       que no entra; el monto sigue igual).
+
 ## Convenciones NestJS
 
 - **Orden de rutas**: las rutas literales (`taco-live`, `descansos`,

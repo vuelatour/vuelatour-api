@@ -211,6 +211,9 @@ import {
   facturaCoincideBusqueda,
   digitosFolioBusqueda,
   folioNumericoDeBusqueda,
+  folioDeBusqueda,
+  notasCitanNumero,
+  sinClaveFactura,
   FOLIO_FACTURAS_TOPE,
   unirPorId,
   MEDIO_BODEGA,
@@ -9276,10 +9279,14 @@ export class ConciliacionService {
       }),
     );
     // Universo y búsqueda: el MISMO lector de «Vincular gasto» de un cargo.
-    const busqueda = interpretarBusquedaGasto(dto.q);
+    // «fact 7407» / «Factura Al-7407» ⇒ «7407» / «Al-7407» (0.0.154).
+    const qLote = sinClaveFactura(dto.q);
+    const busqueda = interpretarBusquedaGasto(qLote);
     const orTexto = await this.orTextoBusquedaGasto(busqueda);
     const orFolio =
-      busqueda.tipo === 'monto' ? await this.orFolioNumerico(dto.q) : null;
+      busqueda.tipo === 'monto' ? await this.orFolioNumerico(qLote) : null;
+    // NÚMERO DE FACTURA (0.0.154): también en las NOTAS del gasto.
+    const folioLote = folioDeBusqueda(qLote);
     const colsLote = await this.gastoRicoCols();
     const porMonto = await this.leerUniversoGastos({
       cols: colsLote,
@@ -9297,7 +9304,7 @@ export class ConciliacionService {
       orTexto,
     });
     // FOLIO NUMÉRICO (0.0.119): como en «Vincular gasto» de un cargo.
-    const filas = orFolio
+    const conFolioLote = orFolio
       ? unirPorId(
           porMonto,
           await this.leerUniversoGastos({
@@ -9310,6 +9317,18 @@ export class ConciliacionService {
           }),
         )
       : porMonto;
+    const filas = folioLote
+      ? unirPorId(
+          conFolioLote,
+          await this.gastosConFolioEnNotas({
+            cols: colsLote,
+            moneda,
+            conNoBancarios: false,
+            ventana,
+            digitos: folioLote,
+          }),
+        )
+      : conFolioLote;
     const vinculado = await this.sumasLigadasDe(
       filas.map((g) => g.id as string),
     );
@@ -15220,6 +15239,36 @@ export class ConciliacionService {
   }
 
   /**
+   * EL NÚMERO DE LA FACTURA EN LAS NOTAS (3-dic-2026, 0.0.154): los gastos
+   * del universo cuyas NOTAS citan ese número COMPLETO («Factura Al-7407»,
+   * «Al - 7407», «fact vip 7407»). Es donde la oficina la captura cuando una
+   * factura ampara VARIOS gastos (el folio del gasto es único) y la búsqueda
+   * por número no la miraba. Se lee APARTE (`notas.ilike.*NNNN*`, solo
+   * dígitos: seguro en el `.or`) y se filtra EXACTO en memoria
+   * (`notasCitanNumero`: ni dentro de otro número, ni de un importe, ni de
+   * una fecha); quien llama lo une por id (`unirPorId`).
+   */
+  private async gastosConFolioEnNotas(opts: {
+    cols: string;
+    moneda: string;
+    conNoBancarios: boolean;
+    ventana: { desde: string; hasta: string };
+    digitos: string;
+  }): Promise<Array<Record<string, unknown>>> {
+    const sinCeros = opts.digitos.replace(/^0+/, '');
+    if (!/^\d+$/.test(sinCeros)) return [];
+    const filas = await this.leerUniversoGastos({
+      cols: opts.cols,
+      moneda: opts.moneda,
+      conNoBancarios: opts.conNoBancarios,
+      ventana: opts.ventana,
+      montos: null,
+      orTexto: `notas.ilike.*${sinCeros}*`,
+    });
+    return filas.filter((g) => notasCitanNumero(g.notas, sinCeros));
+  }
+
+  /**
    * UNIVERSO de «Vincular gasto» (lector ÚNICO: un cargo y varios cargos):
    * sin conciliar, medio bancario (o, con `conNoBancarios`, todo menos
    * BODEGA — `medio_pago` es NOT NULL: el `neq` no pierde nulos), en la
@@ -15297,13 +15346,19 @@ export class ConciliacionService {
     const fecha = typeof mov.fecha === 'string' ? mov.fecha.slice(0, 10) : '';
     const montoCargo = r2(Math.abs(Number(mov.monto)) || 0);
     const ventana = ventanaDias(fecha, dias);
-    const busqueda = interpretarBusquedaGasto(query.q);
+    // «fact 7407» / «Factura Al-7407» ⇒ «7407» / «Al-7407» (0.0.154): la
+    // oficina teclea lo que LEE en el renglón del candidato (su nota).
+    const q = sinClaveFactura(query.q);
+    const busqueda = interpretarBusquedaGasto(q);
 
     // Texto: proveedores que se llaman así (≤ 50), en una consulta aparte.
     const orTexto = await this.orTextoBusquedaGasto(busqueda);
     // Entero: también como FOLIO (0.0.119), en una lectura aparte.
     const orFolio =
-      busqueda.tipo === 'monto' ? await this.orFolioNumerico(query.q) : null;
+      busqueda.tipo === 'monto' ? await this.orFolioNumerico(q) : null;
+    // NÚMERO DE FACTURA (0.0.154): un entero o un texto que termina en un
+    // número («AI-7407») se busca también en las NOTAS del gasto.
+    const folioBuscado = folioDeBusqueda(q);
 
     const colsRicas = await this.gastoRicoCols();
     type RangoMonto = RangoMontoGasto;
@@ -15336,12 +15391,24 @@ export class ConciliacionService {
     // FOLIO NUMÉRICO (0.0.119): «7351» trae los del monto [7351, 7352) MÁS
     // los gastos cuyo folio termina en 7351, unidos por id en su nivel de
     // siempre (nunca `.or(and(…))`).
-    const propios = orFolio
+    const conFolio = orFolio
       ? unirPorId(
           porMonto,
           await leer(moneda, incluirNoBancarios, null, orFolio),
         )
       : porMonto;
+    const propios = folioBuscado
+      ? unirPorId(
+          conFolio,
+          await this.gastosConFolioEnNotas({
+            cols: colsRicas,
+            moneda,
+            conNoBancarios: incluirNoBancarios,
+            ventana,
+            digitos: folioBuscado,
+          }),
+        )
+      : conFolio;
     // CRUCE USD (0.0.75, invariante 70): en una cuenta en PESOS los gastos
     // USD BANCARIOS sin conciliar en banda del cargo entran SIEMPRE (también
     // al buscar), cada uno con su `tc_cruce` contra el T.C. oficial de TABLA
@@ -15473,7 +15540,7 @@ export class ConciliacionService {
     if (ordenados.length > 0) return respuesta;
     const excluidos = await this.excluidosDeCandidatos({
       movId,
-      q: query.q,
+      q,
       montoCargo,
       monedaCuenta: moneda,
       fecha,

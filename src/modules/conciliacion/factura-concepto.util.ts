@@ -207,7 +207,8 @@ function textoFactura(
  * PRE pegado o separado (prefactura); NO son clave FACTURACION, FACTOR,
  * FOLIO, COT, REF ni F. Tras la clave se mira una ventana de
  * `VENTANA_TOKENS_FACTURA` tokens: se saltan rellenos (NO, NUM, DE, '#'…) y
- * letras sueltas; las palabras de 2–15 letras son la pista (la 5.ª corta);
+ * letras sueltas y un guion suelto («FACTURA AL - 7407»); las palabras de
+ * 2–15 letras son la pista (la 5.ª corta);
  * un MES, otra clave o 'PRE' cortan; el PRIMER token con dígitos decide
  * (2–8 dígitos no todos ceros, rango «7360-7361», serie «A-123»; cualquier
  * otro —fecha, '2231.38', más de 8 dígitos— corta sin número) y se
@@ -240,7 +241,10 @@ export function facturaDeConcepto(
     let k = j;
     for (; k < tk.length && k < j + VENTANA_TOKENS_FACTURA; k++) {
       const t = tk[k];
-      if (RELLENOS.has(t) || /^[A-Z]$/.test(t)) continue;
+      // Un guion SUELTO entre la clave/serie y el número es relleno
+      // (3-dic-2026: la nota «Factura Al - 7407» no se leía y su gasto se
+      // quedaba sin la ★ que sí llevaba «Factura Al-7407»).
+      if (RELLENOS.has(t) || /^[A-Z]$/.test(t) || t === '-') continue;
       if (/^[A-Z]{2,15}$/.test(t)) {
         if (MESES.has(t) || CLAVE.test(t) || t === 'PRE') break;
         pistas.push(t);

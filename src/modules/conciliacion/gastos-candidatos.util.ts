@@ -466,6 +466,88 @@ export function facturaCoincideBusqueda(
   return (serie + folio).includes(q);
 }
 
+// =======================================================================
+// EL NÚMERO DE LA FACTURA EN LAS NOTAS DEL GASTO (3-dic-2026, API 0.0.154)
+// =======================================================================
+// Reporte de la oficina (3-dic-2026, con dos capturas de «Vincular
+// gasto»): «Aún no puedo conciliar con número de factura, no los encuentra
+// el motor de búsqueda… los gastos sí están en el sistema, solo los
+// encuentra si pongo el monto». El cargo de $5,602.80 decía «fact vip 7407»
+// y sus dos gastos de $2,801.40 traían la factura donde el propio sistema
+// pide capturarla cuando UNA factura ampara VARIOS gastos: en las NOTAS
+// («Factura Al-7407», «Factura Al - 7407»). La búsqueda del 0.0.119 miraba
+// `folio_ticket` y la factura recibida, pero NO las notas cuando se teclea
+// solo el número: «7407» era un monto [7407, 7408) y un folio que nadie
+// tenía. En prod, de los 13 gastos de $2,801.40 de esas semanas, NINGUNO
+// trae `folio_ticket` y solo 4 una factura recibida: la factura vive en la
+// nota.
+
+/** Dígitos máximos de un número de factura (como `numeroDeFolio`). */
+export const FOLIO_BUSQUEDA_MAX = 8;
+
+const CLAVE_FACTURA_AL_INICIO =
+  /^\s*(?:pre[\s-]*)?(?:facturas?|facts?|facs?)\b[.\s:#-]*/i;
+
+/**
+ * La búsqueda sin la palabra «factura» por delante («fact 7407», «Factura
+ * Al-7407», «pre factura 4409» ⇒ «7407», «Al-7407», «4409»): la oficina
+ * teclea lo que LEE en el renglón del candidato, que es su nota. Sin clave,
+ * o si tras ella no queda nada, el texto tal cual (recortado).
+ */
+export function sinClaveFactura(q: string | null | undefined): string {
+  const t = String(q ?? '').trim();
+  const resto = t.replace(CLAVE_FACTURA_AL_INICIO, '').trim();
+  return resto || t;
+}
+
+/**
+ * ¿La búsqueda es un NÚMERO DE FACTURA? Sus dígitos, tal como se teclearon:
+ * - un entero de ≥ 3 dígitos («7407»; sigue siendo además un monto);
+ * - un texto que TERMINA en UNA sola tira de 3–8 dígitos precedida solo de
+ *   letras y separadores: «AI-7407», «Al - 7407», «ai 7407», «saesa 7407»,
+ *   «#7407».
+ * No lo son un monto con decimales («2801.40»), una matrícula («N621TX»:
+ * los dígitos no van al final), una fecha ni un texto sin dígitos.
+ */
+export function folioDeBusqueda(q: string | null | undefined): string | null {
+  const entero = folioNumericoDeBusqueda(q);
+  if (entero) return entero.length <= 12 ? entero : null;
+  const t = String(q ?? '').trim();
+  const m = /^[\p{L}\s.#:-]*?(\d+)$/u.exec(t);
+  if (!m) return null;
+  const d = m[1];
+  if (d.length < FOLIO_NUMERICO_MIN || d.length > FOLIO_BUSQUEDA_MAX)
+    return null;
+  // UNA sola tira de dígitos en todo el texto.
+  return (t.match(/\d+/g) ?? []).length === 1 ? d : null;
+}
+
+/** Fechas dentro de una nota («03/11/2026», «3/11», «2026-11-03»): no son folios. */
+const FECHA_EN_NOTA =
+  /\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b|\b\d{4}-\d{2}-\d{2}\b/g;
+
+/**
+ * ¿Las notas del gasto CITAN ese número como un número COMPLETO? «Factura
+ * Al-7407», «Al - 7407», «fact vip 7407», «7407 saesa» ⇒ sí para «7407».
+ * No cuenta dentro de otro número («17407», «74070»), de un importe
+ * («$7407.50», «$ 7407», «7407.50», «1,407.00» para «407») ni de una fecha.
+ * Los ceros a la izquierda no importan («0456» = «456»). Es un filtro para
+ * la persona que busca: nunca liga ni preselecciona nada.
+ */
+export function notasCitanNumero(
+  notas: unknown,
+  digitos: string | null | undefined,
+): boolean {
+  if (typeof notas !== 'string' || typeof digitos !== 'string') return false;
+  if (!/^\d+$/.test(digitos)) return false;
+  const d = digitos.replace(/^0+/, '');
+  if (!d) return false;
+  const texto = notas.replace(FECHA_EN_NOTA, ' ');
+  return new RegExp(
+    `(?<![\\d$])(?<!\\d[.,])(?<!\\$\\s)0*${d}(?!\\d)(?!\\.\\d)`,
+  ).test(texto);
+}
+
 /** Unión de dos lecturas del universo por `id` (gana la primera). */
 export function unirPorId<T extends { id?: unknown }>(
   a: readonly T[],

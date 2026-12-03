@@ -17,7 +17,10 @@ import {
   digitosFolioBusqueda,
   facturaCoincideBusqueda,
   folioNumericoDeBusqueda,
+  folioDeBusqueda,
   normalizarFolioBusqueda,
+  notasCitanNumero,
+  sinClaveFactura,
   unirPorId,
 } from './gastos-candidatos.util';
 
@@ -604,5 +607,104 @@ describe('folio de la factura en la búsqueda (4-nov-2026)', () => {
       { id: 'z', v: 2 },
     ]);
     expect(unirPorId([], b)).toEqual(b);
+  });
+});
+
+/**
+ * 3-dic-2026 (API 0.0.154) · reporte de la oficina: «Aún no puedo conciliar
+ * con número de factura, no los encuentra el motor de búsqueda… solo los
+ * encuentra si pongo el monto». El cargo decía «fact vip 7407» y los dos
+ * gastos traían la factura en sus NOTAS («Factura Al-7407», «Factura Al -
+ * 7407»), que la búsqueda por número no miraba.
+ */
+describe('NÚMERO DE FACTURA en las notas (3-dic-2026)', () => {
+  it('sinClaveFactura: quita «fact / factura / pre factura» del inicio; lo demás, igual', () => {
+    expect(sinClaveFactura('fact 7407')).toBe('7407');
+    expect(sinClaveFactura('Factura Al-7407')).toBe('Al-7407');
+    expect(sinClaveFactura('  FACTURA: AI - 7407 ')).toBe('AI - 7407');
+    expect(sinClaveFactura('fact. vip 7407')).toBe('vip 7407');
+    expect(sinClaveFactura('facturas 7359')).toBe('7359');
+    expect(sinClaveFactura('pre factura 4409')).toBe('4409');
+    expect(sinClaveFactura('fac #7407')).toBe('7407');
+    // No son la clave: se quedan tal cual.
+    expect(sinClaveFactura('facturacion de abril')).toBe(
+      'facturacion de abril',
+    );
+    expect(sinClaveFactura('factor 12')).toBe('factor 12');
+    expect(sinClaveFactura('saesa')).toBe('saesa');
+    expect(sinClaveFactura('2801.40')).toBe('2801.40');
+    // La clave sola no se vacía (se busca como texto).
+    expect(sinClaveFactura('factura')).toBe('factura');
+    expect(sinClaveFactura(null)).toBe('');
+  });
+
+  it('folioDeBusqueda: un entero o un texto que TERMINA en un solo número de 3–8 dígitos', () => {
+    expect(folioDeBusqueda('7407')).toBe('7407');
+    expect(folioDeBusqueda(' $ 7407 ')).toBe('7407');
+    expect(folioDeBusqueda('AI-7407')).toBe('7407');
+    expect(folioDeBusqueda('Al - 7407')).toBe('7407');
+    expect(folioDeBusqueda('ai 7407')).toBe('7407');
+    expect(folioDeBusqueda('vip saesa 7407')).toBe('7407');
+    expect(folioDeBusqueda('#7407')).toBe('7407');
+    expect(folioDeBusqueda('A-0456')).toBe('0456');
+  });
+
+  it('folioDeBusqueda: NO lo son un monto con decimales, una matrícula, una fecha, dos números ni un texto', () => {
+    expect(folioDeBusqueda('2801.40')).toBeNull();
+    expect(folioDeBusqueda('2,801')).toBeNull();
+    expect(folioDeBusqueda('N621TX')).toBeNull();
+    expect(folioDeBusqueda('XA-VGV')).toBeNull();
+    expect(folioDeBusqueda('03/11/2026')).toBeNull();
+    expect(folioDeBusqueda('fact 12 de 7360')).toBeNull();
+    expect(folioDeBusqueda('saesa')).toBeNull();
+    expect(folioDeBusqueda('T-12')).toBeNull();
+    expect(folioDeBusqueda('ref 123456789')).toBeNull();
+    expect(folioDeBusqueda('')).toBeNull();
+    expect(folioDeBusqueda(null)).toBeNull();
+  });
+
+  it('notasCitanNumero: las notas REALES de la oficina', () => {
+    for (const nota of [
+      'Factura Al-7407',
+      'Factura Al - 7407',
+      'Factura AI 7407',
+      'pago vip saesa fact 7407',
+      '7407 saesa',
+      'Facturas 7400 y 7407.',
+      'fact 7400/7407',
+      'Pago VIP SAESA\nfact 7407',
+    ]) {
+      expect([nota, notasCitanNumero(nota, '7407')]).toEqual([nota, true]);
+    }
+  });
+
+  it('notasCitanNumero: NO dentro de otro número, de un importe ni de una fecha', () => {
+    for (const nota of [
+      'ref 174070',
+      'ticket 74071',
+      'pago de $7407.50',
+      'pago de $ 7407',
+      'total 7407.50',
+      'Factura AI-7415',
+      'Pago VIP SAESA',
+      '',
+    ]) {
+      expect([nota, notasCitanNumero(nota, '7407')]).toEqual([nota, false]);
+    }
+    // Miles con coma y fechas.
+    expect(notasCitanNumero('Total $1,407.00', '407')).toBe(false);
+    expect(notasCitanNumero('Pagado el 03/11/2026', '2026')).toBe(false);
+    expect(notasCitanNumero('Pagado el 2026-11-03', '2026')).toBe(false);
+    expect(notasCitanNumero('vlo 483 de beh kay', '483')).toBe(true);
+  });
+
+  it('notasCitanNumero: los ceros a la izquierda no importan; basura ⇒ false', () => {
+    expect(notasCitanNumero('Factura A-0456', '456')).toBe(true);
+    expect(notasCitanNumero('Factura A-456', '0456')).toBe(true);
+    expect(notasCitanNumero('Factura 10456', '456')).toBe(false);
+    expect(notasCitanNumero(null, '7407')).toBe(false);
+    expect(notasCitanNumero('Factura 7407', 'AI-7407')).toBe(false);
+    expect(notasCitanNumero('Factura 7407', '000')).toBe(false);
+    expect(notasCitanNumero('Factura 7407', null)).toBe(false);
   });
 });

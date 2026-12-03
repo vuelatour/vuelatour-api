@@ -252,6 +252,34 @@ describe('coincideFacturaConGasto — cada fuente del folio', () => {
       coincideFacturaConGasto(fc, { notas: 'Pago VIP SAESA\nfact 7352' }),
     ).toBe(false);
   });
+  // 3-dic-2026 (0.0.154), caso real: el cargo «fact vip 7407» pagó DOS gastos
+  // y solo uno llevaba ★: la nota del otro tenía el guion con espacios.
+  it('la nota con el guion SUELTO («Factura Al - 7407») cuenta igual que «Factura Al-7407»', () => {
+    const f7407 = facturaDeConcepto(
+      'SCN TRANSF. INTERBANCARIA SPEI BANORTE fact vip 7407 VIP SERVICIOS AEREOS EJECUTIVO S SA',
+    )!;
+    expect(f7407.texto).toBe('Factura 7407');
+    expect(f7407.pista).toBe('VIP');
+    for (const notas of [
+      'Factura Al-7407',
+      'Factura Al - 7407',
+      'Factura AI 7407',
+      'Factura - 7407',
+      'fact vip - 7407',
+    ]) {
+      expect([notas, coincideFacturaConGasto(f7407, { notas })]).toEqual([
+        notas,
+        true,
+      ]);
+    }
+    // Otro número sigue sin coincidir; un guion no convierte una fecha en folio.
+    expect(coincideFacturaConGasto(f7407, { notas: 'Factura Al - 7415' })).toBe(
+      false,
+    );
+    expect(facturaDeConcepto('Factura - 03/11/2026')).toBeNull();
+    expect(facturaDeConcepto('PAGO FACTURA - 2231.38')).toBeNull();
+  });
+
   it('otro número o un recibo SPEI no coinciden', () => {
     expect(coincideFacturaConGasto(fc, { folio_ticket: '7353' })).toBe(false);
     expect(coincideFacturaConGasto(fc, { folio_ticket: '55276014805' })).toBe(
