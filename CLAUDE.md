@@ -14495,10 +14495,11 @@ PartialType(CreateEscalaDto)`), así que son operación tanto como el
        «Al-7407» (ele minúscula): en las notas de prod hay de las dos.
      - **Regla nueva** (helpers PUROS en `gastos-candidatos.util.ts`, con
        spec): `sinClaveFactura` quita «fact / factura / pre factura» del
-       inicio de `q`; `folioDeBusqueda` reconoce un entero de ≥ 3 dígitos o
-       un texto que TERMINA en UNA sola tira de 3–8 dígitos precedida solo de
-       letras y separadores («AI-7407», «Al - 7407», «ai 7407», «vip 7407»,
-       «#7407»; no «2801.40», «N621TX», una fecha ni dos números);
+       inicio de `q`; `folioDeBusqueda` reconoce un entero de 2 a 12 dígitos
+       o un texto que TERMINA en UNA sola tira de 2–8 dígitos precedida solo
+       de letras y separadores («AI-7407», «Al - 7407», «ai 7407», «vip
+       7407», «palma 91», «#7407»; no «2801.40», «N621TX», una fecha, un solo
+       dígito ni dos números);
        `notasCitanNumero` exige el número COMPLETO en la nota (no dentro de
        otro número, de un importe «$7407.50» / «1,407.00» ni de una fecha;
        los ceros a la izquierda no importan).
@@ -14516,6 +14517,20 @@ PartialType(CreateEscalaDto)`), así que son operación tanto como el
        búsqueda activa el cuadro ya no afirma «Ningún gasto tiene capturada
        la factura 7407» (la lista que recibe es la FILTRADA); dice «Ninguno
        de los gastos de esta búsqueda…».
+     - **0.0.155 (mismo día, al cotejar con lo PENDIENTE en prod)**: (a) el
+       número buscado en las notas puede ser de DOS dígitos
+       (`FOLIO_NOTAS_MIN = 2`, como `facturaDeConcepto`): un proveedor
+       factura con 73, 74, 89, 91 («palma comision fact 91»). El folio
+       CAPTURADO sigue pidiendo 3 (`FOLIO_NUMERICO_MIN`: ahí se compara
+       «termina en»). (b) `notasCitanNumero` descarta también las fechas con
+       el mes en letra («29 de octubre 2026», «3 sep 2026», «noviembre 2026»;
+       el día solo de 1 a 31: «Factura 91 nov 2026» conserva su 91).
+       (c) **«SET» ya no es un mes** en `facturaDeConcepto`: cortaba «fact
+       jet set 1735 TRANSPORTES JET SET» y los dos cargos de ese proveedor
+       ($3,000.00 y $11,940.00 del 11-nov) no mostraban su factura ni la ★ en
+       sus gastos («Factura 1735» en seis de $500.00; «Factura 1736»). En
+       prod eran los únicos conceptos con «fact … set»; SETIEMBRE, SEP y SEPT
+       siguen cortando.
      - **Costo**: una lectura más de `gasto` por búsqueda que sea un número
        de factura. **Límite conocido**: un número corto también trae notas
        que lo citan por otra razón («vlo 483»); es un filtro para una

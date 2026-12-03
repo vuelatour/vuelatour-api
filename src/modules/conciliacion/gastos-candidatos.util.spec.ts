@@ -638,7 +638,12 @@ describe('NÚMERO DE FACTURA en las notas (3-dic-2026)', () => {
     expect(sinClaveFactura(null)).toBe('');
   });
 
-  it('folioDeBusqueda: un entero o un texto que TERMINA en un solo número de 3–8 dígitos', () => {
+  it('folioDeBusqueda: un entero o un texto que TERMINA en un solo número de 2–8 dígitos', () => {
+    // 0.0.155: facturas de DOS dígitos reales («palma comision fact 91»).
+    expect(folioDeBusqueda('91')).toBe('91');
+    expect(folioDeBusqueda('palma 91')).toBe('91');
+    expect(folioDeBusqueda(sinClaveFactura('fact 91'))).toBe('91');
+    expect(folioDeBusqueda('T-12')).toBe('12');
     expect(folioDeBusqueda('7407')).toBe('7407');
     expect(folioDeBusqueda(' $ 7407 ')).toBe('7407');
     expect(folioDeBusqueda('AI-7407')).toBe('7407');
@@ -657,8 +662,11 @@ describe('NÚMERO DE FACTURA en las notas (3-dic-2026)', () => {
     expect(folioDeBusqueda('03/11/2026')).toBeNull();
     expect(folioDeBusqueda('fact 12 de 7360')).toBeNull();
     expect(folioDeBusqueda('saesa')).toBeNull();
-    expect(folioDeBusqueda('T-12')).toBeNull();
+    // Un solo dígito no es un número de factura.
+    expect(folioDeBusqueda('7')).toBeNull();
+    expect(folioDeBusqueda('palma 7')).toBeNull();
     expect(folioDeBusqueda('ref 123456789')).toBeNull();
+    expect(folioDeBusqueda('1234567890123')).toBeNull();
     expect(folioDeBusqueda('')).toBeNull();
     expect(folioDeBusqueda(null)).toBeNull();
   });
@@ -696,6 +704,36 @@ describe('NÚMERO DE FACTURA en las notas (3-dic-2026)', () => {
     expect(notasCitanNumero('Pagado el 03/11/2026', '2026')).toBe(false);
     expect(notasCitanNumero('Pagado el 2026-11-03', '2026')).toBe(false);
     expect(notasCitanNumero('vlo 483 de beh kay', '483')).toBe(true);
+  });
+
+  it('notasCitanNumero: facturas de DOS dígitos y fechas con el mes en letra (notas reales de prod)', () => {
+    expect(notasCitanNumero('palma comision fact 91', '91')).toBe(true);
+    expect(
+      notasCitanNumero(
+        'factura palma 74 · Proveedor: ANTONIO PALMA SUAREZ',
+        '74',
+      ),
+    ).toBe(true);
+    expect(
+      notasCitanNumero(
+        'SEL TRANSF. INTERBANCARIA SPEI HSBC fact palma 73 · ref. 0000000000000',
+        '73',
+      ),
+    ).toBe(true);
+    expect(notasCitanNumero('Facturar 1736', '1736')).toBe(true);
+    // El día y el año de una fecha escrita NO son un folio.
+    const comision = 'Comisión, vuelo Pulticub 29 de octubre 2026';
+    expect(notasCitanNumero(comision, '29')).toBe(false);
+    expect(notasCitanNumero(comision, '2026')).toBe(false);
+    expect(notasCitanNumero('pagado el 3 sep 2026', '2026')).toBe(false);
+    expect(notasCitanNumero('renta de noviembre 2026', '2026')).toBe(false);
+    expect(notasCitanNumero('servicio del 15 de dic.', '15')).toBe(false);
+    // El «día» solo va de 1 a 31: el 91 de la factura se conserva.
+    expect(notasCitanNumero('Factura 91 nov 2026', '91')).toBe(true);
+    expect(notasCitanNumero('Factura 91 nov 2026', '2026')).toBe(false);
+    // Un número pegado a una palabra que empieza como un mes no es fecha.
+    expect(notasCitanNumero('12 marcas de aceite', '12')).toBe(true);
+    expect(notasCitanNumero('fact 91', '9')).toBe(false);
   });
 
   it('notasCitanNumero: los ceros a la izquierda no importan; basura ⇒ false', () => {

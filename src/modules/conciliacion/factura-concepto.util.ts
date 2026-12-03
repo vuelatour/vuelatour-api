@@ -99,7 +99,9 @@ const MESES = new Set([
   'AGO',
   'SEP',
   'SEPT',
-  'SET',
+  // 'SET' NO es un mes (0.0.155): cortaba «fact jet set 1735 TRANSPORTES JET
+  // SET», un proveedor real, y sus dos cargos se quedaban sin factura ni ★.
+  // En prod eran los únicos conceptos con «fact … set»; SETIEMBRE sí sigue.
   'OCT',
   'NOV',
   'DIC',

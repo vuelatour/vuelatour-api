@@ -485,6 +485,15 @@ export function facturaCoincideBusqueda(
 /** Dígitos máximos de un número de factura (como `numeroDeFolio`). */
 export const FOLIO_BUSQUEDA_MAX = 8;
 
+/**
+ * Dígitos mínimos para buscar un número en las NOTAS: 2, como
+ * `facturaDeConcepto` (0.0.155). En prod hay proveedores con facturas de dos
+ * dígitos («palma comision fact 91», «factura palma 74»). El folio CAPTURADO
+ * sigue pidiendo 3 (`FOLIO_NUMERICO_MIN`): ahí se compara «termina en» y dos
+ * dígitos traerían cualquier cosa; en las notas se exige el número COMPLETO.
+ */
+export const FOLIO_NOTAS_MIN = 2;
+
 const CLAVE_FACTURA_AL_INICIO =
   /^\s*(?:pre[\s-]*)?(?:facturas?|facts?|facs?)\b[.\s:#-]*/i;
 
@@ -502,29 +511,46 @@ export function sinClaveFactura(q: string | null | undefined): string {
 
 /**
  * ¿La búsqueda es un NÚMERO DE FACTURA? Sus dígitos, tal como se teclearon:
- * - un entero de ≥ 3 dígitos («7407»; sigue siendo además un monto);
- * - un texto que TERMINA en UNA sola tira de 3–8 dígitos precedida solo de
+ * - un entero de 2 a 12 dígitos («7407», «91»; sigue siendo además un monto);
+ * - un texto que TERMINA en UNA sola tira de 2–8 dígitos precedida solo de
  *   letras y separadores: «AI-7407», «Al - 7407», «ai 7407», «saesa 7407»,
- *   «#7407».
+ *   «palma 91», «#7407».
  * No lo son un monto con decimales («2801.40»), una matrícula («N621TX»:
- * los dígitos no van al final), una fecha ni un texto sin dígitos.
+ * los dígitos no van al final), una fecha, un solo dígito ni un texto sin
+ * dígitos.
  */
 export function folioDeBusqueda(q: string | null | undefined): string | null {
-  const entero = folioNumericoDeBusqueda(q);
-  if (entero) return entero.length <= 12 ? entero : null;
-  const t = String(q ?? '').trim();
+  const t = String(q ?? '')
+    .trim()
+    .replace(/^\$\s*/, '');
+  if (/^\d+$/.test(t))
+    return t.length >= FOLIO_NOTAS_MIN && t.length <= 12 ? t : null;
   const m = /^[\p{L}\s.#:-]*?(\d+)$/u.exec(t);
   if (!m) return null;
   const d = m[1];
-  if (d.length < FOLIO_NUMERICO_MIN || d.length > FOLIO_BUSQUEDA_MAX)
-    return null;
+  if (d.length < FOLIO_NOTAS_MIN || d.length > FOLIO_BUSQUEDA_MAX) return null;
   // UNA sola tira de dígitos en todo el texto.
   return (t.match(/\d+/g) ?? []).length === 1 ? d : null;
 }
 
-/** Fechas dentro de una nota («03/11/2026», «3/11», «2026-11-03»): no son folios. */
-const FECHA_EN_NOTA =
-  /\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b|\b\d{4}-\d{2}-\d{2}\b/g;
+const MES_EN_NOTA =
+  '(?:ene(?:ro)?|feb(?:rero)?|mar(?:zo)?|abr(?:il)?|may(?:o)?|jun(?:io)?|jul(?:io)?|ago(?:sto)?|sep(?:t(?:iembre)?)?|set(?:iembre)?|oct(?:ubre)?|nov(?:iembre)?|dic(?:iembre)?)';
+const DIA_EN_NOTA = '(?:0?[1-9]|[12]\\d|3[01])';
+
+/**
+ * Fechas dentro de una nota: no son folios. «03/11/2026», «3/11»,
+ * «2026-11-03», «29 de octubre 2026», «5 nov» y «noviembre 2026» (el día
+ * solo de 1 a 31: «Factura 91 nov 2026» conserva su 91).
+ */
+const FECHA_EN_NOTA = new RegExp(
+  [
+    '\\b\\d{1,2}\\/\\d{1,2}(?:\\/\\d{2,4})?\\b',
+    '\\b\\d{4}-\\d{2}-\\d{2}\\b',
+    `(?<!\\d)${DIA_EN_NOTA}\\s+(?:de\\s+)?${MES_EN_NOTA}\\b\\.?(?:\\s+(?:del?\\s+)?\\d{4}\\b)?`,
+    `\\b${MES_EN_NOTA}\\b\\.?\\s+(?:del?\\s+)?\\d{4}\\b`,
+  ].join('|'),
+  'gi',
+);
 
 /**
  * ¿Las notas del gasto CITAN ese número como un número COMPLETO? «Factura

@@ -280,6 +280,23 @@ describe('coincideFacturaConGasto — cada fuente del folio', () => {
     expect(facturaDeConcepto('PAGO FACTURA - 2231.38')).toBeNull();
   });
 
+  // 3-dic-2026 (0.0.155), dos cargos PENDIENTES en prod: «SET» se leía como
+  // el mes (setiembre) y cortaba la clave; el proveedor se llama JET SET.
+  it('«fact jet set 1735 TRANSPORTES JET SET»: SET no es un mes, la factura se lee y lleva ★', () => {
+    const f = facturaDeConcepto(
+      'SCN TRANSF. INTERBANCARIA SPEI BBVA MEXICO fact jet set 1735 TRANSPORTES JET SET',
+    )!;
+    expect(f).not.toBeNull();
+    expect(f.texto).toBe('Factura 1735');
+    expect(f.pista).toBe('JET SET');
+    expect(coincideFacturaConGasto(f, { notas: 'Factura 1735' })).toBe(true);
+    expect(coincideFacturaConGasto(f, { notas: 'Factura 1736' })).toBe(false);
+    // Un mes de verdad sigue cortando: el año no es un folio.
+    expect(facturaDeConcepto('PAGO FACTURA SEP 2026')).toBeNull();
+    expect(facturaDeConcepto('PAGO FACTURA SETIEMBRE 2026')).toBeNull();
+    expect(facturaDeConcepto('PAGO FACTURA DE NOVIEMBRE 2026')).toBeNull();
+  });
+
   it('otro número o un recibo SPEI no coinciden', () => {
     expect(coincideFacturaConGasto(fc, { folio_ticket: '7353' })).toBe(false);
     expect(coincideFacturaConGasto(fc, { folio_ticket: '55276014805' })).toBe(

@@ -1406,6 +1406,63 @@ describe('GET movimientos/:id/gastos-candidatos', () => {
         true,
       );
     });
+
+    // 0.0.155 · lo que estaba PENDIENTE en prod el 3-dic-2026: el cargo
+    // «fact jet set 1735» de $3,000.00 contra seis gastos de $500.00 con
+    // «Factura 1735» en la nota, y las facturas de DOS dígitos de un
+    // proveedor («palma comision fact 91»).
+    it('pendientes reales: «1735» trae los seis gastos de la factura y «91» los de dos dígitos; el día de una fecha escrita no es un folio', async () => {
+      const db = mundo7407();
+      db.movimiento_bancario.push(
+        cargo('m3000', 3000, {
+          fecha: '2026-11-11',
+          descripcion:
+            'SCN TRANSF. INTERBANCARIA SPEI BBVA MEXICO fact jet set 1735 TRANSPORTES JET SET',
+        }),
+      );
+      const g = (
+        id: string,
+        monto: number,
+        notas: string,
+        fecha = '2026-11-11',
+      ) => saesa(id, monto, 503, { fecha_gasto: fecha, notas });
+      db.gasto.push(
+        ...[1, 2, 3, 4, 5, 6].map((i) => g(`g1735-${i}`, 500, 'Factura 1735')),
+        g('g1736-a', 5220, 'Factura 1736'),
+        g('g1736-b', 500, 'Facturar 1736'),
+        g('g91-a', 736.5, 'palma comision fact 91', '2026-12-03'),
+        g('g91-b', 736.5, 'palma comision fact 91', '2026-12-03'),
+        g(
+          'g-fecha',
+          1399,
+          'Comisión, vuelo Pulticub 29 de octubre 2026',
+          '2026-11-12',
+        ),
+      );
+      const { svc } = armar(db);
+      const r1735 = await svc.gastosCandidatosDeMovimiento('m3000', {
+        q: '1735',
+      });
+      expect(idsDe(r1735)).toEqual([
+        'g1735-1',
+        'g1735-2',
+        'g1735-3',
+        'g1735-4',
+        'g1735-5',
+        'g1735-6',
+      ]);
+      expect(r1735.candidatos.every((c) => c.coincide_factura)).toBe(true);
+      const r1736 = await svc.gastosCandidatosDeMovimiento('m3000', {
+        q: '1736',
+      });
+      expect(idsDe(r1736)).toEqual(['g1736-a', 'g1736-b']);
+      for (const q of ['91', 'fact 91', 'palma 91']) {
+        const r = await svc.gastosCandidatosDeMovimiento('m3000', { q });
+        expect([q, idsDe(r)]).toEqual([q, ['g91-a', 'g91-b']]);
+      }
+      const r29 = await svc.gastosCandidatosDeMovimiento('m3000', { q: '29' });
+      expect(r29.candidatos).toEqual([]);
+    });
   });
 
   it('un patrón con comas/paréntesis no rompe el `or` (patronIlikeSeguro)', async () => {
