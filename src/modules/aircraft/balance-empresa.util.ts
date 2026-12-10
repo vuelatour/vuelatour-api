@@ -236,6 +236,15 @@ export const NOTA_PESOS_BALANCE_EMPRESA =
   'Los dólares son informativos.';
 
 /**
+ * La misma nota cuando LA TIENDA LLEVA SU PROPIO BALANCE (10-dic-2026, API
+ * 0.0.159, invariante 153): el bloque ya no trae la línea de la tienda, así
+ * que la nota no la explica. Se DERIVA de la de siempre (una sola redacción).
+ */
+const FRASE_TIENDA_NOTA_PESOS = "; tienda = utilidad MXN de 'inventario'";
+export const NOTA_PESOS_BALANCE_EMPRESA_SIN_TIENDA =
+  NOTA_PESOS_BALANCE_EMPRESA.replace(FRASE_TIENDA_NOTA_PESOS, '');
+
+/**
  * VUELOS CON AVIONES EXTERNOS (27-oct-2026, API 0.0.112, invariante 112).
  * Pedido del cliente (captura del bloque de septiembre): «me falta en el
  * balance de VuelaTour los vuelos con aviones externos … que sea claro
@@ -457,6 +466,13 @@ export interface InsumosBalanceEmpresa {
     total_utilidad_usd?: number | null;
   } | null;
   /**
+   * LA TIENDA LLEVA SU PROPIO BALANCE (10-dic-2026, invariante 153): con
+   * `true` (y `inventario` null) su utilidad NO suma al resultado, la nota
+   * lo dice y el bloque viaja con `tienda_aparte: true` para que pyservices
+   * no pinte la línea. Ausente/false = el bloque de siempre, byte a byte.
+   */
+  tiendaAparte?: boolean;
+  /**
    * ¿Algún avión absorbió un pago «Comisión del vendedor (avión)» de un
    * vuelo del periodo (13-oct-2026, API 0.0.74, invariante 61: vuelo
    * COMPLETADO o CANCELADO con cobros retenidos, en su columna COMISIONES)?
@@ -597,6 +613,7 @@ export function armarBalanceEmpresa(
       utilidadTiendaMxn,
       tiendaSinTc,
       utilidadTiendaUsdLegado: num(e.inventario?.total_utilidad_usd),
+      tiendaAparte: e.tiendaAparte === true,
       pagoVendedorACargoDelAvion: e.pagoVendedorACargoDelAvion === true,
       afacPorVuelo: e.afacPorVuelo === true,
     }),
@@ -612,11 +629,18 @@ export function armarBalanceEmpresa(
     otros_gastos_empresa_mxn: otrosMxn,
     tienda_utilidad_mxn: utilidadTiendaMxn,
     resultado_mxn: resultadoMxn,
-    nota_pesos: NOTA_PESOS_BALANCE_EMPRESA,
+    nota_pesos:
+      e.tiendaAparte === true
+        ? NOTA_PESOS_BALANCE_EMPRESA_SIN_TIENDA
+        : NOTA_PESOS_BALANCE_EMPRESA,
     // VUELOS CON AVIONES EXTERNOS (27-oct-2026, API 0.0.112, invariante
     // 112; ADITIVA, ÚLTIMA llave): solo con libro EXTERNOS. Su utilidad ya
     // sumó arriba en los dos resultados.
     ...(ext ? { externos: ext } : {}),
+    // LA TIENDA LLEVA SU PROPIO BALANCE (10-dic-2026, API 0.0.159,
+    // invariante 153; ADITIVA): solo viaja en `true`. Su utilidad no sumó
+    // arriba (`inventario` llega null) y pyservices no pinta su línea.
+    ...(e.tiendaAparte === true ? { tienda_aparte: true as const } : {}),
   };
 }
 
@@ -633,6 +657,8 @@ function notaBalanceEmpresa(n: {
   utilidadTiendaMxn: number | null;
   tiendaSinTc: boolean;
   utilidadTiendaUsdLegado: number | null;
+  /** Invariante 153: la tienda no entra a este resultado. */
+  tiendaAparte?: boolean;
   pagoVendedorACargoDelAvion: boolean;
   afacPorVuelo: boolean;
 }): string {
@@ -703,7 +729,12 @@ function notaBalanceEmpresa(n: {
       n.otrosGastos.usd == null ? ' — sin USD: el resultado queda vacío' : ''
     }.`,
   );
-  if (n.utilidadTiendaMxn == null) {
+  if (n.tiendaAparte === true) {
+    // La tienda lleva su propio balance (invariante 153): el bloque no trae
+    // su línea y esta nota no la explica. Que «no entra en este resultado»
+    // lo dice pyservices en un renglón propio bajo el RESULTADO (con la
+    // bandera `tienda_aparte`): aquí se repetiría.
+  } else if (n.utilidadTiendaMxn == null) {
     partes.push('Tienda: sin inventario en el periodo.');
   } else {
     partes.push(

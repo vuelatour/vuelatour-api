@@ -81,7 +81,8 @@ const LLAVES_PREVIAS = [
   'consolidado',
   'aviones',
   'gastos_empresa',
-  'inventario',
+  // `inventario` salió el 10-dic-2026 (invariante 153): la hoja de la
+  // tienda vive en SU balance, no en el general de VuelaTour.
   'empresa',
 ];
 

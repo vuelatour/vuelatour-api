@@ -7,6 +7,10 @@ import {
 } from '../../common/caja-chica-saldo.util';
 import { porPagarDisponible } from '../../common/por-pagar-disponible.util';
 import { CATEGORIAS_GASTO_SIN_AVION } from '../../common/categoria-gasto.util';
+import {
+  COLUMNA_UNIDAD_NEGOCIO,
+  UNIDAD_TIENDA,
+} from '../../common/unidad-negocio.util';
 import { afacRealDisponible } from '../../common/afac-real-disponible.util';
 import { clientRequestIdEvento } from '../../common/columna-opcional.util';
 import { fetchRepartos } from '../../common/gasto-reparto.util';
@@ -1683,6 +1687,9 @@ export class AlertsService {
     }
     const { data, error } = await qg
       .is('aeronave_id', null)
+      // La tienda es otro negocio (invariante 153): sus gastos nunca
+      // llevan avión, no son pendientes.
+      .neq(COLUMNA_UNIDAD_NEGOCIO, UNIDAD_TIENDA)
       // MISMO criterio que el pre-cierre y la bandeja de pendientes de
       // expenses.service (o el conteo no cuadra): fuente única
       // `CATEGORIAS_GASTO_SIN_AVION` (empresa + INDIRECTO + PERSONAL_DUENO).

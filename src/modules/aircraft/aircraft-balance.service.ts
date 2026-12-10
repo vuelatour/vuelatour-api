@@ -41,6 +41,11 @@ import {
   categoriaEsPagoVendedor,
   etiquetaCategoriaGasto,
 } from '../../common/categoria-gasto.util';
+import {
+  COLUMNA_UNIDAD_NEGOCIO,
+  TIENDA_LLEVA_SU_BALANCE,
+  UNIDAD_TIENDA,
+} from '../../common/unidad-negocio.util';
 // «OTROS MOVIMIENTOS (VUELATOUR)» como gasto (23-oct-2026, invariante 107):
 // gramática única del concepto, clave de la suelta y orden (compartida con
 // el Libro Dinero).
@@ -1397,13 +1402,22 @@ export class AircraftBalanceService {
     // Hoja "refacciones" del GENERAL (29-ago): cada fila se completa con el
     // costo de la salida de cardex ligada (el guardado en su fila) y la venta
     // al avión (el libro individual pinta la hoja sin esas columnas).
-    await this.llenarCostoVentaRefacciones(libros);
+    // LA TIENDA LLEVA SU PROPIO BALANCE (10-dic-2026, invariante 153): el
+    // general ya no enseña el costo ni la ganancia de la tienda; la hoja
+    // muestra lo que cada avión PAGÓ (como el libro individual).
+    if (!TIENDA_LLEVA_SU_BALANCE)
+      await this.llenarCostoVentaRefacciones(libros);
     // Hoja "inventario" del GENERAL (tiendita, 30-ago): resumen POR ÍTEM del
     // periodo (fuente única de InventoryService). En el render del
     // general SUSTITUYE a la hoja "refacciones" (cuyo detalle de salidas pasa
     // a ser su bloque 2); `consolidado.refacciones` se sigue mandando: lo usa
     // ese bloque 2, la cascada de "balance" y el libro individual.
-    const inventarioTiendita = await this.inventory.resumenTiendita(d, h);
+    // Desde el 10-dic-2026 (invariante 153) esa hoja vive en el balance de
+    // la tienda: aquí no se lee el cardex (una lectura completa menos) y la
+    // llave `inventario` no viaja (pyservices pinta «refacciones»).
+    const inventarioTiendita = TIENDA_LLEVA_SU_BALANCE
+      ? null
+      : await this.inventory.resumenTiendita(d, h);
     // ===== CONSOLIDADO (regla del cliente, 18-ago): UN solo juego de hojas
     // con los datos de TODOS los aviones juntos. Cada fila viaja con el
     // color de su avión; las sumas son sumas de los totales por avión (los
@@ -1839,6 +1853,9 @@ export class AircraftBalanceService {
       otrosGastos: hojaGastosEmpresa,
       tcPromedio: totalesFlota.tc_promedio,
       inventario: inventarioTiendita,
+      // La tienda lleva su propio balance (invariante 153): su utilidad no
+      // suma aquí y el bloque lo dice (`tienda_aparte`).
+      tiendaAparte: TIENDA_LLEVA_SU_BALANCE,
       // Solo la NOTA (13-oct-2026, API 0.0.74, invariante 61): si algún
       // avión absorbió un pago «Comisión del vendedor (avión)» de un vuelo
       // —la condición con que «otros movimientos» lo pinta «a cargo del
@@ -1887,7 +1904,9 @@ export class AircraftBalanceService {
       // egresos de VuelaTour, fuera de toda cascada por avión.
       gastos_empresa: hojaGastosEmpresa,
       // Hoja "inventario" (tiendita, 30-ago): resumen por ítem del periodo.
-      inventario: inventarioTiendita,
+      // Desde el 10-dic-2026 (invariante 153) NO viaja: es del balance de
+      // la tienda.
+      ...(inventarioTiendita ? { inventario: inventarioTiendita } : {}),
       // Bloque «VUELATOUR (empresa)» de la hoja "balance" (6-oct-2026).
       empresa,
       // «Balance mensual» o «Balance general» (6-oct-2026, API 0.0.64): AL
@@ -6816,6 +6835,9 @@ export class AircraftBalanceService {
           .from('gasto')
           .select(COLS)
           .in('categoria', [...CAT_EMPRESA])
+          // La tienda es otro negocio (invariante 153): sus gastos no son
+          // «otros gastos» de VuelaTour.
+          .neq(COLUMNA_UNIDAD_NEGOCIO, UNIDAD_TIENDA)
           .gte('fecha_gasto', desde)
           .lte('fecha_gasto', hasta)
           .order('fecha_gasto', { ascending: true })
@@ -6831,6 +6853,7 @@ export class AircraftBalanceService {
           .is('aeronave_id', null)
           .neq('categoria', 'PERSONAL_DUENO')
           .neq('categoria', 'GAS')
+          .neq(COLUMNA_UNIDAD_NEGOCIO, UNIDAD_TIENDA)
           .gte('fecha_gasto', desde)
           .lte('fecha_gasto', hasta)
           .order('fecha_gasto', { ascending: true })

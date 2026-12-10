@@ -1667,6 +1667,13 @@ export interface BalanceEmpresaBloquePayload {
    * siempre byte a byte. Un pyservices previo la ignora.
    */
   externos?: BalanceEmpresaExternosPayload;
+  /**
+   * LA TIENDA LLEVA SU PROPIO BALANCE (10-dic-2026, API 0.0.159, invariante
+   * 153; ADITIVA): `true` = la utilidad de la tienda NO entra a este bloque
+   * (`tienda_utilidad_*` van null) y pyservices no pinta su línea ni su
+   * término en la fórmula del RESULTADO. Solo viaja en `true`.
+   */
+  tienda_aparte?: true;
 }
 
 export interface BalanceAvionBalancePayload {

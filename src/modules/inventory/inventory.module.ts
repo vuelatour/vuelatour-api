@@ -14,6 +14,7 @@ import { InventoryController } from './inventory.controller';
 import { InventoryService } from './inventory.service';
 import { ComprasService } from './compras.service';
 import { InventarioMasivoService } from './inventario-masivo.service';
+import { TiendaBalanceService } from './tienda-balance.service';
 
 @Module({
   imports: [
@@ -23,7 +24,12 @@ import { InventarioMasivoService } from './inventario-masivo.service';
     TipoCambioModule,
   ],
   controllers: [InventoryController],
-  providers: [InventoryService, ComprasService, InventarioMasivoService],
+  providers: [
+    InventoryService,
+    ComprasService,
+    InventarioMasivoService,
+    TiendaBalanceService,
+  ],
   exports: [InventoryService],
 })
 export class InventoryModule {}

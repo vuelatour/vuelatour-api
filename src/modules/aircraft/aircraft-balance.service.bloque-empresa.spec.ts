@@ -315,6 +315,10 @@ describe('Balance GENERAL — bloque «VUELATOUR (empresa)» (6-oct-2026)', () =
     const { g } = await general(mundoEmpresa());
     const e = g.empresa!;
     expect(e.tienda_utilidad_usd).toBeNull();
+    // LA TIENDA LLEVA SU PROPIO BALANCE (10-dic-2026, invariante 153): el
+    // bloque lo dice con su llave y el general no trae la hoja «inventario».
+    expect(e.tienda_aparte).toBe(true);
+    expect('inventario' in g).toBe(false);
     expect(e.resultado_usd).toBe(
       r2(
         e.participacion_usd! +
@@ -323,10 +327,21 @@ describe('Balance GENERAL — bloque «VUELATOUR (empresa)» (6-oct-2026)', () =
           e.otros_gastos_empresa_usd!,
       ),
     );
-    expect(e.nota).toContain('Tienda: sin inventario en el periodo.');
+    // La nota ya no habla de la tienda: que «no entra en este resultado» lo
+    // dice pyservices bajo el RESULTADO con la bandera.
+    expect(e.nota).not.toMatch(/tienda|inventario/i);
+    expect(e.nota_pesos).not.toMatch(/tienda|inventario/i);
+    expect(e.nota_pesos).toContain(
+      "otros gastos = TOTAL MXN de 'otros gastos'. Los dólares",
+    );
   });
 
-  it('con inventario: utilidad de la tienda ÷ el MISMO T.C. promedio y suma al resultado', async () => {
+  // Hasta el 0.0.158 la utilidad de la tienda (hoja «inventario» ÷ T.C.
+  // promedio) SUMABA aquí. Desde el 10-dic-2026 (invariante 153) la tienda
+  // es otro negocio: aunque venda, el resultado de VuelaTour no la suma y el
+  // cardex ni se lee. La aritmética vieja sigue cubierta en
+  // `balance-empresa.util.spec.ts` (el util puro la conserva).
+  it('con ventas en la tienda: su utilidad NO suma al resultado de VuelaTour (invariante 153)', async () => {
     const { g } = await general(mundoEmpresa(), {
       inventario: {
         filas: [],
@@ -335,14 +350,16 @@ describe('Balance GENERAL — bloque «VUELATOUR (empresa)» (6-oct-2026)', () =
       },
     });
     const e = g.empresa!;
-    expect(e.tienda_utilidad_usd).toBe(100); // 1,900 ÷ 19
+    expect(e.tienda_utilidad_usd).toBeNull();
+    expect(e.tienda_utilidad_mxn).toBeNull();
+    expect(e.tienda_aparte).toBe(true);
+    expect('inventario' in g).toBe(false);
     expect(e.resultado_usd).toBe(
       r2(
         e.participacion_usd! +
           e.ingresos_propios_usd! -
           e.pagos_vendedor_usd! -
-          e.otros_gastos_empresa_usd! +
-          100,
+          e.otros_gastos_empresa_usd!,
       ),
     );
   });
@@ -497,7 +514,7 @@ describe('Balance GENERAL — bloque «VUELATOUR (empresa)» (6-oct-2026)', () =
     expect(g.empresa!.movimientos_sin_tc).toBe(0);
   });
 
-  it('T.C. de la FLOTA ≠ promedio de la pestaña: otros gastos y tienda con el de la flota; sueltas sin oficial con el de la pestaña', async () => {
+  it('T.C. de la FLOTA ≠ promedio de la pestaña: otros gastos con el de la flota; sueltas sin oficial con el de la pestaña', async () => {
     const { g } = await general(
       mundoEmpresa({
         gastos: [
@@ -529,7 +546,8 @@ describe('Balance GENERAL — bloque «VUELATOUR (empresa)» (6-oct-2026)', () =
     expect(e.tc_usado).toBe(18.5);
     expect(e.otros_gastos_empresa_usd).toBe(r2(700 / 18.5));
     expect(e.otros_gastos_empresa_usd).toBe(g.gastos_empresa.usd);
-    expect(e.tienda_utilidad_usd).toBe(100); // 1,850 ÷ 18.5
+    // La tienda ya no entra (invariante 153): ni con utilidad en su hoja.
+    expect(e.tienda_utilidad_usd).toBeNull();
     // Sueltas en pesos sin oficial: (80 + 250 + 50) ÷ 19 = 20.
     expect(e.pagos_vendedor_usd).toBe(112.5);
     expect(e.ingresos_propios_usd).toBe(r2(230 + 5000 / 19 + 100));

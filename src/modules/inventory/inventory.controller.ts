@@ -42,6 +42,7 @@ import { ExtraerCompraDto, ImportarCompraDto } from './dto/compras.dto';
 import { InventoryService } from './inventory.service';
 import { ComprasService } from './compras.service';
 import { InventarioMasivoService } from './inventario-masivo.service';
+import { TiendaBalanceService } from './tienda-balance.service';
 
 const OFICINA = [
   Rol.ADMIN,
@@ -51,6 +52,14 @@ const OFICINA = [
   Rol.SOCIO,
   Rol.MECANICO,
 ];
+
+/**
+ * El DINERO de la tienda «Air Shop» (balance, ventas, Excel; 10-dic-2026,
+ * invariante 153): quien lleva la tienda. Los mismos roles que Compras de
+ * la tienda (`ComprasController`); el SOCIO y el MECANICO consultan el
+ * inventario, no la utilidad ni los gastos. Dirección pasa el guard.
+ */
+const ROLES_DINERO_TIENDA = [Rol.ADMIN, Rol.COORDINADOR];
 
 const XLSX_MIME =
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -63,6 +72,7 @@ export class InventoryController {
     private readonly inventory: InventoryService,
     private readonly compras: ComprasService,
     private readonly masivo: InventarioMasivoService,
+    private readonly tiendaBalanceSvc: TiendaBalanceService,
   ) {}
 
   @Post('compras/extraer')
@@ -113,6 +123,46 @@ export class InventoryController {
   })
   tiendaResumen(@Query() q: TiendaResumenQuery) {
     return this.inventory.tiendaResumen(q);
+  }
+
+  // ===== Balance de la tienda «Air Shop» (10-dic-2026, invariante 153) =====
+  // La tienda es otro negocio: sus ventas, gastos y resultado. Dinero de la
+  // tienda ⇒ solo quien la lleva (ADMIN/COORDINADOR; Dirección pasa).
+
+  @Get('tienda/balance')
+  @Roles(...ROLES_DINERO_TIENDA)
+  @ApiOperation({
+    summary:
+      'Balance de la tienda «Air Shop» (10-dic-2026, invariante 153): ventas a los aviones, costo de lo vendido y utilidad de ventas (misma fuente que tienda/resumen, en pesos al T.C. del día de cada venta), gastos PROPIOS de la tienda (unidad_negocio = TIENDA sin compra y que no son refacción: restan), pagos de compras y mercancía por registrar (no restan: son inventario), resultado en pesos (null si un gasto en dólares no tiene T.C.), lo cargado a los aviones y el inventario a costo de hoy. desde/hasta opcionales (YYYY-MM-DD, día Cancún); sin fechas = todo el historial. Solo ADMIN y COORDINADOR.',
+  })
+  tiendaBalance(@Query() q: TiendaResumenQuery) {
+    return this.tiendaBalanceSvc.balance(q);
+  }
+
+  @Get('tienda/balance.xlsx')
+  @Roles(...ROLES_DINERO_TIENDA)
+  @ApiOperation({
+    summary:
+      'El balance de la tienda «Air Shop» en Excel (hojas Resumen, Ventas, Gastos e Inventario). Mismos números que tienda/balance. Solo ADMIN y COORDINADOR.',
+  })
+  async tiendaBalanceXlsx(
+    @Query() q: TiendaResumenQuery,
+  ): Promise<StreamableFile> {
+    const { buffer, filename } = await this.tiendaBalanceSvc.balanceXlsx(q);
+    return new StreamableFile(buffer, {
+      type: XLSX_MIME,
+      disposition: `attachment; filename="${filename}"`,
+    });
+  }
+
+  @Get('tienda/ventas')
+  @Roles(...ROLES_DINERO_TIENDA)
+  @ApiOperation({
+    summary:
+      'Ventas de la tienda «Air Shop»: un renglón por cada cargo de bodega a un avión (fecha, matrícula, producto, cantidad, monto en su moneda y en pesos) con totales por moneda. Es el MISMO gasto que el avión tiene como costo: aquí solo se lee como ingreso de la tienda. desde/hasta opcionales. Solo ADMIN y COORDINADOR.',
+  })
+  tiendaVentas(@Query() q: TiendaResumenQuery) {
+    return this.tiendaBalanceSvc.ventas(q);
   }
 
   @Get('ubicaciones')

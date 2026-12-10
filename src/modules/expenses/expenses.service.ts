@@ -292,6 +292,14 @@ import {
   mensajeCategoriaSoloOficina,
 } from '../../common/categoria-gasto.util';
 import {
+  COLUMNA_UNIDAD_NEGOCIO,
+  NOMBRE_TIENDA,
+  UNIDAD_TIENDA,
+  esGastoDeTienda,
+  motivoNoEsDeTienda,
+  type UnidadNegocio,
+} from '../../common/unidad-negocio.util';
+import {
   acoplarTarjetaEnUpdate,
   cruzarMedioConIa,
   etiquetaMedioPago,
@@ -338,7 +346,7 @@ import {
 } from './gastos-parecidos.util';
 
 const COLS =
-  'id, vuelo_id, aeronave_id, escala_id, usuario_captura_id, categoria, monto, propina, moneda, tc_gasto, fecha_gasto, proveedor_id, medio_pago, tarjeta_terminacion, cuenta_bancaria_id, litros, tipo_combustible, lugar, fecha_hora_carga, estatus_comprobante, estatus_facturacion, foto_url, valor_ia_extraido, conciliado, duplicado_sospechado, folio_ticket, origen, factura_recibida_id, notas, requiere_visto_bueno, visto_bueno_por, visto_bueno_at, verificado_por, verificado_at, compra_id, compra_rol, capturado_en, created_at, updated_at, es_pago_operador_externo';
+  'id, vuelo_id, aeronave_id, escala_id, usuario_captura_id, categoria, monto, propina, moneda, tc_gasto, fecha_gasto, proveedor_id, medio_pago, tarjeta_terminacion, cuenta_bancaria_id, litros, tipo_combustible, lugar, fecha_hora_carga, estatus_comprobante, estatus_facturacion, foto_url, valor_ia_extraido, conciliado, duplicado_sospechado, folio_ticket, origen, factura_recibida_id, notas, requiere_visto_bueno, visto_bueno_por, visto_bueno_at, verificado_por, verificado_at, compra_id, compra_rol, unidad_negocio, capturado_en, created_at, updated_at, es_pago_operador_externo';
 
 /**
  * Prefijo del aviso ⚠ "avión del gasto ≠ avión del tramo" que se anexa a
@@ -1271,6 +1279,13 @@ export class ExpensesService {
     if (filters.sin_refacciones) {
       q = q.neq('categoria', CategoriaGasto.REFACCION);
     }
+    // UNIDAD DE NEGOCIO (10-dic-2026, invariante 153): `unidad=TIENDA` =
+    // SOLO el dinero que salió por la tienda (sus pagos de compras y sus
+    // gastos propios: la pantalla «Gastos» de Air Shop); `unidad=VUELATOUR`
+    // = todo lo demás (lo manda el módulo Gastos). Sin el parámetro, las
+    // dos, como siempre (la app y la conciliación no lo mandan). Misma
+    // consulta única: lista, conteo, bandeja, duplicados y Excel.
+    if (filters.unidad) q = q.eq(COLUMNA_UNIDAD_NEGOCIO, filters.unidad);
     if (filters.estatus_comprobante)
       q = q.eq('estatus_comprobante', filters.estatus_comprobante);
     // NO_FACTURADA = pendiente o solicitada (para "todo lo que falta por
@@ -1326,6 +1341,9 @@ export class ExpensesService {
       //    reclasificarla a «(VuelaTour)»).
       q = q
         .is('aeronave_id', null)
+        // La tienda es otro negocio (invariante 153): sus gastos nunca
+        // llevan avión — no son pendientes de VuelaTour.
+        .neq(COLUMNA_UNIDAD_NEGOCIO, UNIDAD_TIENDA)
         .not('categoria', 'in', `(${CATEGORIAS_GASTO_SIN_AVION.join(',')})`);
     }
     if (filters.duplicados === true) q = q.eq('duplicado_sospechado', true);
@@ -1860,6 +1878,7 @@ export class ExpensesService {
     }
     const { data, error } = await q
       .is('aeronave_id', null)
+      .neq(COLUMNA_UNIDAD_NEGOCIO, UNIDAD_TIENDA)
       // Mismo universo que la bandeja (fuente única
       // `CATEGORIAS_GASTO_SIN_AVION`): PERSONAL_DUENO jamás tendrá vuelo y
       // las de EMPRESA ya no son de ningún avión — sugerirles uno quemaría
@@ -2750,6 +2769,39 @@ export class ExpensesService {
       compra?: CompraDelGasto;
     },
   ) {
+    // GASTO PROPIO DE LA TIENDA (10-dic-2026, invariante 153): la oficina
+    // captura un gasto de «Air Shop» (no de VuelaTour) con
+    // `unidad_negocio: 'TIENDA'`. ANTES de tocar la BD: solo quien lleva la
+    // tienda (ADMIN/COORDINADOR; Dirección pasa el guard), sin avión, vuelo
+    // ni tramo y con una categoría de la tienda. VUELATOUR/ausente = el
+    // alta de siempre.
+    const esAltaDeTienda = dto.unidad_negocio === UNIDAD_TIENDA;
+    delete dto.unidad_negocio;
+    if (esAltaDeTienda) {
+      if (
+        rol !== Rol.ADMIN &&
+        rol !== Rol.COORDINADOR &&
+        rol !== Rol.DIRECCION
+      ) {
+        throw new ForbiddenException({
+          message: `Solo Administración registra gastos de ${NOMBRE_TIENDA}.`,
+          error: 'GASTO_TIENDA_SOLO_OFICINA',
+        });
+      }
+      const motivo = motivoNoEsDeTienda({
+        categoria: dto.categoria,
+        aeronave_id: dto.aeronave_id,
+        vuelo_id: dto.vuelo_id,
+        escala_id: dto.escala_id,
+        medio_pago: dto.medio_pago,
+      });
+      if (motivo) {
+        throw new BadRequestException({
+          message: motivo.message,
+          error: motivo.code,
+        });
+      }
+    }
     // El mecánico solo puede cargar combustible (GAS).
     if (rol === Rol.MECANICO && dto.categoria !== 'GAS') {
       throw new BadRequestException(
@@ -3303,6 +3355,10 @@ export class ExpensesService {
       ...(opts.compra
         ? { compra_id: opts.compra.id, compra_rol: opts.compra.rol }
         : {}),
+      // Gasto PROPIO de la tienda (invariante 153): la llave SOLO viaja en
+      // TIENDA (ya validado arriba); el resto deja el default de la columna
+      // y un pago de compra lo marca el trigger de la BD.
+      ...(esAltaDeTienda ? { unidad_negocio: UNIDAD_TIENDA } : {}),
       vuelo_id: dto.vuelo_id,
       escala_id: dto.escala_id,
       aeronave_id: aeronaveId,
@@ -4813,6 +4869,16 @@ export class ExpensesService {
     // su conducta, auto-cruce incluido, es la de siempre.
     opciones: { autoCruce?: boolean } = {},
   ) {
+    // UNIDAD DE NEGOCIO (invariante 153): se cambia SOLO por su ruta
+    // (`PATCH :id/unidad`, con sus candados). Un PATCH que la traiga
+    // (PartialType la hereda) rebota antes de tocar nada; null = ausente.
+    if (dto.unidad_negocio != null) {
+      throw new BadRequestException({
+        message: `La unidad del gasto se cambia con «Mover a ${NOMBRE_TIENDA}» o «Regresar a VuelaTour».`,
+        error: 'UNIDAD_POR_SU_RUTA',
+      });
+    }
+    delete dto.unidad_negocio;
     // La entrada a Inventario/Tienda es cosa del ALTA (invariante 57): un
     // PATCH que la traiga (PartialType la hereda) rebota con código estable.
     if ((dto as { inventario?: unknown }).inventario !== undefined) {
@@ -5071,8 +5137,22 @@ export class ExpensesService {
           tua_incluida?: string | number | null;
           es_pago_afac?: boolean | null;
           es_pago_operador_externo?: boolean | null;
+          unidad_negocio?: string | null;
         })
       : null;
+    // UN GASTO DE LA TIENDA NUNCA ES COSTO DE UN AVIÓN (invariante 153): la
+    // BD lo repite con `gasto_tienda_sin_avion_chk`; aquí el mensaje dice
+    // qué hacer. `actual` ya se leyó (el PATCH trae avión/vuelo/tramo).
+    if (
+      actual &&
+      esGastoDeTienda(actual) &&
+      (dto.vuelo_id != null || dto.aeronave_id != null || dto.escala_id != null)
+    ) {
+      throw new BadRequestException({
+        message: `Este gasto es de ${NOMBRE_TIENDA}: no lleva avión ni vuelo. Si en realidad es de VuelaTour, primero usa «Regresar a VuelaTour».`,
+        error: 'GASTO_DE_LA_TIENDA',
+      });
+    }
     // «Pago de AFAC» (invariante 90): eco igual ⇒ fuera del DTO; cambio ⇒
     // oficina, Permiso y la migración (403 / 400 / 503) ANTES de escribir.
     // SOLO DIRECCIÓN (invariante 122): Administración no edita nómina ni
@@ -5926,6 +6006,80 @@ export class ExpensesService {
   }
 
   /**
+   * MOVER UN GASTO ENTRE VUELATOUR Y LA TIENDA (10-dic-2026, invariante
+   * 153; `PATCH :id/unidad`). Cambia SOLO `unidad_negocio`: monto, fecha,
+   * categoría, medio, banco y comprobante se quedan como están (la liga con
+   * el cargo del banco no se toca: la cuenta es de VuelaTour en los dos
+   * casos). Candados (fuente única `motivoNoEsDeTienda`):
+   *  - a TIENDA: sin avión, vuelo ni tramo; no es un cargo de bodega; con
+   *    una categoría de la tienda;
+   *  - a VUELATOUR: no es el pago de una compra (409 GASTO_DE_COMPRA: se
+   *    desliga desde la compra; la BD lo volvería a marcar TIENDA).
+   * Repetir la misma unidad responde la fila sin escribir. Un gasto que
+   * cuenta en un mes CERRADO no se mueve (409 MES_CERRADO, invariante 89).
+   * La bitácora (`tg_gasto_bitacora`) registra el antes/después.
+   */
+  async cambiarUnidad(
+    id: string,
+    unidad: UnidadNegocio,
+    userId: string,
+  ): Promise<Record<string, unknown>> {
+    const sb = this.supabase.service;
+    const { data: g, error } = await sb
+      .from('gasto')
+      .select(
+        'id, categoria, aeronave_id, vuelo_id, escala_id, inventario_movimiento_id, medio_pago, compra_id, unidad_negocio',
+      )
+      .eq('id', id)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    if (!g) {
+      throw new NotFoundException({
+        message: MENSAJE_GASTO_NO_EXISTE,
+        error: 'GASTO_NO_EXISTE',
+      });
+    }
+    const fila = g as {
+      categoria: string | null;
+      aeronave_id: string | null;
+      vuelo_id: string | null;
+      escala_id: string | null;
+      inventario_movimiento_id: string | null;
+      medio_pago: string | null;
+      compra_id: string | null;
+      unidad_negocio: string | null;
+    };
+    if (fila.unidad_negocio === unidad) {
+      return await this.findById(id);
+    }
+    if (unidad === UNIDAD_TIENDA) {
+      const motivo = motivoNoEsDeTienda(fila);
+      if (motivo) {
+        throw new ConflictException({
+          message: motivo.message,
+          error: motivo.code,
+        });
+      }
+    } else if (fila.compra_id != null) {
+      throw new ConflictException({
+        message: `Este gasto es el pago de una compra de ${NOMBRE_TIENDA}. Para regresarlo a VuelaTour, primero quítalo de la compra.`,
+        error: 'GASTO_DE_COMPRA',
+        details: { compra_id: fila.compra_id },
+      });
+    }
+    // CIERRE DE MES (invariante 89): mover el gasto lo saca de (o lo mete
+    // a) «otros gastos» de VuelaTour en el mes de su fecha: un mes cerrado
+    // no se toca (409 MES_CERRADO).
+    await this.candadoMesCerradoGasto(id, {});
+    const { error: errUpd } = await sb
+      .from('gasto')
+      .update({ unidad_negocio: unidad, updated_by: userId })
+      .eq('id', id);
+    if (errUpd) throw new Error(errUpd.message);
+    return await this.findById(id);
+  }
+
+  /**
    * Baja de un gasto. Los 409 llevan `code` (10-sep-2026, B4) para que la
    * app decida sin regex: GASTO_CONCILIADO, GASTO_DE_COMPRA, GASTO_REPARTIDO
    * (el candado GASTO_EN_REPOSICION vive en `assertOwnEnVentana`, que el
@@ -6068,6 +6222,9 @@ export class ExpensesService {
       // en su propio módulo y se reparte allí en partes iguales
       // (`putRepartoIguales`); del 29-ago al 0.0.89 se administraba aquí.
       .in('categoria', ['OTRO', 'FIJO', 'INDIRECTO', 'GASOLINA', 'VISITA'])
+      // La tienda es otro negocio (invariante 153): sus gastos propios
+      // (p. ej. un «Otro» de la tienda) no son «otros gastos» de VuelaTour.
+      .neq(COLUMNA_UNIDAD_NEGOCIO, UNIDAD_TIENDA)
       .gte('fecha_gasto', desde)
       .lte('fecha_gasto', hasta)
       .order('fecha_gasto', { ascending: false })

@@ -11,6 +11,10 @@ import {
   categoriaFueraDelAvion,
   etiquetaCategoriaGasto,
 } from '../../common/categoria-gasto.util';
+import {
+  COLUMNA_UNIDAD_NEGOCIO,
+  UNIDAD_TIENDA,
+} from '../../common/unidad-negocio.util';
 // «OTROS MOVIMIENTOS (VUELATOUR)» como gasto (23-oct-2026, invariante 107):
 // la MISMA gramática del concepto que «otros movimientos» del Balance general.
 import {
@@ -396,6 +400,9 @@ export class DineroReportService {
         // PERSONAL_DUENO fuera: es gasto personal del dueño, no del mes de
         // la empresa (réplica del Excel del cliente).
         .neq('categoria', 'PERSONAL_DUENO')
+        // La tienda es otro negocio (invariante 153): lo que se pagó por
+        // ella no es egreso de VuelaTour (el cargo de bodega al avión sí).
+        .neq(COLUMNA_UNIDAD_NEGOCIO, UNIDAD_TIENDA)
         .gte('fecha_gasto', desde)
         .lte('fecha_gasto', hasta)
         .order('fecha_gasto', { ascending: true }),

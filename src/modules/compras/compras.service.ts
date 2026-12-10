@@ -6,6 +6,7 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { NOMBRE_TIENDA } from '../../common/unidad-negocio.util';
 import { columnaOpcional } from '../../common/columna-opcional.util';
 import { SupabaseService } from '../supabase/supabase.service';
 import { InventoryService } from '../inventory/inventory.service';
@@ -1114,6 +1115,17 @@ export class ComprasService {
       throw new ConflictException(
         'Ese gasto es un cargo contable del cardex (salida de bodega), no un pago: no se liga a una compra.',
       );
+    }
+    // UN PAGO DE COMPRA ES DE LA TIENDA, JAMÁS DE UN AVIÓN (10-dic-2026,
+    // invariante 153): al ligarse, la BD marca el gasto `unidad_negocio =
+    // TIENDA` y su CHECK `gasto_tienda_sin_avion_chk` rebota uno con avión,
+    // vuelo o tramo. Aquí el mensaje dice qué hacer (antes ese gasto quedaba
+    // como costo del avión Y como mercancía: la salida lo cobraba otra vez).
+    if (g.aeronave_id || g.vuelo_id || g.escala_id) {
+      throw new ConflictException({
+        message: `Ese gasto está cargado a un avión o a un vuelo: es costo de VuelaTour, no un pago de ${NOMBRE_TIENDA}. Si la mercancía es de la tienda, quítale el avión y el vuelo en Gastos y vuelve a intentar.`,
+        error: 'GASTO_CON_AVION',
+      });
     }
     if (CATEGORIAS_NO_LIGABLES.includes(g.categoria)) {
       throw new BadRequestException(

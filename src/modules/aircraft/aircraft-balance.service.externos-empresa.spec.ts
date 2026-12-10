@@ -244,6 +244,11 @@ describe('Balance GENERAL — vuelos con aviones externos en el bloque VUELATOUR
     expect(con.empresa!.otros_gastos_empresa_mxn).toBe(
       sin.empresa!.otros_gastos_empresa_mxn,
     );
-    expect(Object.keys(con.empresa!).at(-1)).toBe('externos');
+    // `externos` sigue al final de lo de siempre; desde el 10-dic-2026
+    // (invariante 153) la única llave posterior es `tienda_aparte`.
+    expect(Object.keys(con.empresa!).slice(-2)).toEqual([
+      'externos',
+      'tienda_aparte',
+    ]);
   });
 });

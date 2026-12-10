@@ -27,6 +27,7 @@ import {
 import type { AuthenticatedUser } from '../../common/types/auth.types';
 import {
   CambioFechaGastoDto,
+  CambioUnidadGastoDto,
   CategoriaGasto,
   CreateGastoDto,
   CreateTarifaAerodromoDto,
@@ -521,6 +522,22 @@ export class ExpensesController {
     @CurrentUser() c: AuthenticatedUser,
   ) {
     return this.expenses.cambiarFechaGasto(id, dto, c.userId, c.rol);
+  }
+
+  // UNIDAD DE NEGOCIO (10-dic-2026, invariante 153): ruta APARTE del PATCH
+  // general, antes de @Patch(':id') (mismo patrón que `:id/fecha`).
+  @Patch(':id/unidad')
+  @Roles(Rol.ADMIN, Rol.COORDINADOR)
+  @ApiOperation({
+    summary:
+      'Mueve un gasto entre VuelaTour y la tienda «Air Shop» (10-dic-2026, invariante 153): cambia SOLO unidad_negocio (monto, fecha, categoría, banco y comprobante no se tocan). A TIENDA: 409 GASTO_CON_AVION (tiene avión, vuelo o tramo), GASTO_ES_CARGO_DE_BODEGA (es la venta de la tienda a un avión) o CATEGORIA_NO_ES_DE_TIENDA. A VUELATOUR: 409 GASTO_DE_COMPRA (es el pago de una compra: se quita desde la compra). 404 GASTO_NO_EXISTE. Repetir la misma unidad responde la fila sin escribir. Solo ADMIN y COORDINADOR (Dirección pasa).',
+  })
+  cambiarUnidad(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: CambioUnidadGastoDto,
+    @CurrentUser() c: AuthenticatedUser,
+  ) {
+    return this.expenses.cambiarUnidad(id, dto.unidad_negocio, c.userId);
   }
 
   @Patch(':id')

@@ -53,6 +53,7 @@ import {
   etiquetaCategoriaGasto,
   ladoPagoVendedor,
 } from '../../common/categoria-gasto.util';
+import { esGastoDeTienda } from '../../common/unidad-negocio.util';
 import { cobrosEnUsd, retieneCobros } from '../../common/cobros-usd.util';
 import {
   descuentaReservaSocio,
@@ -4067,7 +4068,7 @@ export class ProfitSharingService {
         .select(
           // escala embebida: avión RESOLUBLE del gasto (`avionDelGasto`) para
           // el bloqueante de combustible sin avión.
-          `id, vuelo_id, aeronave_id, escala_id, categoria, monto, moneda, tc_gasto, fecha_gasto, estatus_facturacion, medio_pago, conciliado, duplicado_sospechado${colPagoAfac(afacDisponible)}, matricula_ia:valor_ia_extraido->>matricula, escala:escala_id(aeronave_id), vuelo:vuelo_id(es_externo, aeronave_id)` as 'id, vuelo_id, aeronave_id, escala_id, categoria, monto, moneda, tc_gasto, fecha_gasto, estatus_facturacion, medio_pago, conciliado, duplicado_sospechado, matricula_ia:valor_ia_extraido->>matricula, escala:escala_id(aeronave_id), vuelo:vuelo_id(es_externo, aeronave_id)',
+          `id, vuelo_id, aeronave_id, escala_id, categoria, monto, moneda, tc_gasto, fecha_gasto, estatus_facturacion, medio_pago, conciliado, duplicado_sospechado, unidad_negocio${colPagoAfac(afacDisponible)}, matricula_ia:valor_ia_extraido->>matricula, escala:escala_id(aeronave_id), vuelo:vuelo_id(es_externo, aeronave_id)` as 'id, vuelo_id, aeronave_id, escala_id, categoria, monto, moneda, tc_gasto, fecha_gasto, estatus_facturacion, medio_pago, conciliado, duplicado_sospechado, unidad_negocio, matricula_ia:valor_ia_extraido->>matricula, escala:escala_id(aeronave_id), vuelo:vuelo_id(es_externo, aeronave_id)',
         )
         .gte('fecha_gasto', q.desde)
         .lte('fecha_gasto', q.hasta),
@@ -4763,9 +4764,13 @@ export class ProfitSharingService {
     // SERVICIOS NO se exenta: sin avión SÍ bloquea (como REFACCION).
     // PAGO DE AFAC (invariante 90): un PERMISO marcado lo paga VuelaTour —
     // no le falta avión (ni bloquea `permisos_sin_avion`, que sale de aquí).
+    // LA TIENDA ES OTRO NEGOCIO (invariante 153): un gasto de la tienda
+    // jamás lleva avión (CHECK de la BD) — pedírselo sería un bloqueante
+    // eterno del cierre de VuelaTour.
     const sinAvion = gastos.filter(
       (g) =>
         g.aeronave_id == null &&
+        !esGastoDeTienda(g as { unidad_negocio?: string | null }) &&
         !CATEGORIAS_GASTO_SIN_AVION.includes(g.categoria as string) &&
         !repartosPre.has(g.id as string) &&
         !esPagoAfac(

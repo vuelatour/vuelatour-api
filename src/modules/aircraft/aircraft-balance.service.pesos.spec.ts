@@ -22,7 +22,7 @@ jest.mock('../../common/cierre-mes-disponible.util', () => ({
 import * as fs from 'fs';
 import * as path from 'path';
 import { AircraftBalanceService } from './aircraft-balance.service';
-import { NOTA_PESOS_BALANCE_EMPRESA } from './balance-empresa.util';
+import { NOTA_PESOS_BALANCE_EMPRESA_SIN_TIENDA } from './balance-empresa.util';
 import type { SupabaseService } from '../supabase/supabase.service';
 import type {
   BalanceAvionPayload,
@@ -392,6 +392,19 @@ const LLAVES_PESOS_BLOQUE = [
   'utilidad_antes_comisiones_mxn',
 ];
 
+/**
+ * LA TIENDA LLEVA SU PROPIO BALANCE (10-dic-2026, API 0.0.159, invariante
+ * 153): el general ya no trae la hoja «inventario» (en este mundo el mock
+ * la devolvía vacía) y el bloque de empresa lo dice con `tienda_aparte`.
+ * Ningún número del general cambia por esto en este mundo (sin ventas de
+ * tienda y sin gastos de la tienda).
+ */
+const FRASE_TIENDA_NOTA_0159 = ' Tienda: sin inventario en el periodo.';
+const CAMBIOS_0159_GENERAL = [
+  'gen.empresa.tienda_aparte: undefined -> true',
+  'gen.inventario: {"items":[]} -> undefined',
+];
+
 describe('Balance EN PESOS (invariante 92) — los dólares de siempre', () => {
   it('GOLDEN: el libro individual sin lo del 0.0.94 es el del 0.0.93 salvo los dólares gasto por gasto del 0.0.98, el USD sin T.C. al oficial del día del 0.0.101 y las etiquetas sin apodo del 0.0.105', async () => {
     const hoy = libroSinPesos(await libro());
@@ -416,6 +429,19 @@ describe('Balance EN PESOS (invariante 92) — los dólares de siempre', () => {
       quitar0098(a);
       quitarEntregasSocios(a);
     }
+    // LA TIENDA LLEVA SU PROPIO BALANCE (10-dic-2026, API 0.0.159,
+    // invariante 153): la nota del bloque de empresa pierde SOLO la frase de
+    // la tienda (se comprueba contra la dorada, byte a byte, y se regresa a
+    // la de antes) y las otras dos diferencias van en la lista. La nota en
+    // pesos (llave del 0.0.94, aquí ya retirada) se prueba más abajo.
+    const empresaHoy = hoy.empresa as Record<string, unknown>;
+    const empresaDorada = (
+      GOLDEN.balance_general as { empresa: Record<string, unknown> }
+    ).empresa;
+    expect(empresaHoy.nota).toBe(
+      String(empresaDorada.nota).replace(FRASE_TIENDA_NOTA_0159, ''),
+    );
+    empresaHoy.nota = empresaDorada.nota;
     expect(difs(hoy, GOLDEN.balance_general, 'gen').sort()).toEqual(
       [
         ...CAMBIOS_0098_GENERAL,
@@ -423,6 +449,7 @@ describe('Balance EN PESOS (invariante 92) — los dólares de siempre', () => {
         ...CAMBIOS_0105_GENERAL,
         ...CAMBIOS_0121_GENERAL,
         ...CAMBIOS_0124_GENERAL,
+        ...CAMBIOS_0159_GENERAL,
       ].sort(),
     );
   });
@@ -585,6 +612,7 @@ describe('Balance general EN PESOS — bloques de avión y VUELATOUR (empresa)',
           e.otros_gastos_empresa_mxn!,
       ),
     );
-    expect(e.nota_pesos).toBe(NOTA_PESOS_BALANCE_EMPRESA);
+    // La tienda lleva su propio balance (invariante 153): la nota no la nombra.
+    expect(e.nota_pesos).toBe(NOTA_PESOS_BALANCE_EMPRESA_SIN_TIENDA);
   });
 });

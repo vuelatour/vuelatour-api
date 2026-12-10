@@ -3,6 +3,10 @@ import { Transform, Type } from 'class-transformer';
 import { ToBooleanQuery } from '../../../common/decorators/to-boolean-query.decorator';
 import { descripcionCategoriasGasto } from '../../../common/categoria-gasto.util';
 import {
+  UNIDADES_NEGOCIO,
+  type UnidadNegocio,
+} from '../../../common/unidad-negocio.util';
+import {
   REPARTO_IGUALES_MAX_AVIONES,
   REPARTO_IGUALES_MAX_GASTOS,
 } from '../reparto-iguales.util';
@@ -382,6 +386,16 @@ export class CreateGastoDto {
   @IsOptional()
   @IsBoolean()
   es_pago_operador_externo?: boolean;
+
+  @ApiPropertyOptional({
+    enum: [...UNIDADES_NEGOCIO],
+    nullable: true,
+    description:
+      'UNIDAD DE NEGOCIO (10-dic-2026, invariante 153; migración 20261210000001). `TIENDA` = gasto PROPIO de la tienda «Air Shop» (no entra a ningún libro de VuelaTour): solo ADMIN/COORDINADOR (403 GASTO_TIENDA_SOLO_OFICINA), sin avión, vuelo ni tramo (400 GASTO_CON_AVION), no es cargo de bodega (400 GASTO_ES_CARGO_DE_BODEGA) y con categoría de la tienda (400 CATEGORIA_NO_ES_DE_TIENDA: REFACCION, PAQUETERIA, SERVICIOS, OPERACIONES, OTRO). Ausente/null/`VUELATOUR` = el alta de siempre. SOLO en el alta: en el PATCH un valor ⇒ 400 UNIDAD_POR_SU_RUTA (se cambia con `PATCH :id/unidad`). Un gasto ligado a una compra es TIENDA siempre (lo marca la BD).',
+  })
+  @IsOptional()
+  @IsIn(UNIDADES_NEGOCIO)
+  unidad_negocio?: UnidadNegocio | null;
 
   @ApiPropertyOptional({
     type: Boolean,
@@ -1046,6 +1060,15 @@ export class ListGastosQuery {
   @IsBoolean()
   sin_refacciones?: boolean;
 
+  @ApiPropertyOptional({
+    enum: [...UNIDADES_NEGOCIO],
+    description:
+      'UNIDAD DE NEGOCIO (10-dic-2026, invariante 153). `TIENDA` = SOLO el dinero que salió por la tienda «Air Shop» (pagos de sus compras y sus gastos propios); `VUELATOUR` = todo lo demás (incluye el cargo de bodega al avión). Sin el parámetro, las dos (como siempre). Misma consulta única: lista, conteo, bandeja, duplicados, orden=captura y Excel.',
+  })
+  @IsOptional()
+  @IsIn(UNIDADES_NEGOCIO)
+  unidad?: UnidadNegocio;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsUUID()
@@ -1232,4 +1255,14 @@ export class CambioFechaGastoDto {
   @IsOptional()
   @IsBoolean({ message: 'confirmar debe ser true o false' })
   confirmar?: boolean;
+}
+
+/**
+ * `PATCH /expenses/:id/unidad` (10-dic-2026, invariante 153): mover un gasto
+ * entre VuelaTour y la tienda. Solo la unidad: nada más cambia.
+ */
+export class CambioUnidadGastoDto {
+  @ApiProperty({ enum: [...UNIDADES_NEGOCIO] })
+  @IsIn(UNIDADES_NEGOCIO)
+  unidad_negocio!: UnidadNegocio;
 }

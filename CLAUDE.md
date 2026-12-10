@@ -14675,6 +14675,107 @@ PartialType(CreateEscalaDto)`), así que son operación tanto como el
        duplicados»; tres a la vez; cuentas distintas; orden, aviso de espera y
        liberación tras un error).
 
+153. **LA TIENDA ES OTRO NEGOCIO: «AIR SHOP» LLEVA SUS GASTOS Y SU BALANCE
+     (10-dic-2026, API 0.0.159, migraciones `20261210000001` y
+     `20261210000002`).** Pedido de Dirección: «lo de la tienda debemos
+     aislarlo como si fuera un módulo de otra empresa completamente aparte
+     pero que sí le pueda vender de forma sencilla las refacciones a un
+     avión … en los balances, gastos, etc., es complicado porque se están
+     mezclando … que esa tienda tenga sus propios gastos, balance,
+     conciliación, ingresos».
+     - **Una columna dice de quién es el dinero**: `gasto.unidad_negocio`
+       (`'VUELATOUR'` por defecto | `'TIENDA'`, CHECK
+       `gasto_unidad_negocio_chk`). Fuente única en el API:
+       `src/common/unidad-negocio.util.ts` (`COLUMNA_UNIDAD_NEGOCIO`,
+       `UNIDAD_TIENDA`, `NOMBRE_TIENDA = 'Air Shop'`,
+       `TIENDA_LLEVA_SU_BALANCE`, `CATEGORIAS_GASTO_TIENDA`,
+       `esGastoDeTienda`, `motivoNoEsDeTienda`; con spec). Nadie escribe
+       `'TIENDA'` ni «Air Shop» a mano.
+     - **Qué es TIENDA**: el dinero que SALIÓ por la tienda — el pago de sus
+       compras (todo gasto con `compra_id`: lo marca la BD,
+       `trg_gasto_unidad_negocio`, venga de donde venga el write) y sus
+       gastos propios. **Un gasto de la tienda NUNCA lleva avión, vuelo,
+       tramo ni salida de cardex** (CHECK `gasto_tienda_sin_avion_chk`).
+     - **Qué NO es TIENDA: el cargo de bodega a un avión** (`medio_pago =
+       BODEGA`, `inventario_movimiento_id`). Sigue siendo `VUELATOUR`: es el
+       COSTO del avión (cascada, reparto y hoja «refacciones» no cambian) y,
+       visto desde la tienda, su **VENTA**. Es la única fuente del ingreso de
+       la tienda: nada se escribe dos veces y vender a un avión sigue siendo
+       la salida de cardex de siempre (invariante 8).
+     - **Los libros de VuelaTour no leen a la tienda**: `.neq(unidad_negocio,
+       'TIENDA')` en `gastosEmpresaYSueltos` (hoja «otros gastos» del Balance
+       general, las DOS consultas), en «otros gastos» del Libro Dinero
+       (`dinero-report`), en `dashboards.fetchGastosPeriodo`, en la bandeja de
+       pendientes / `sugerirAsignaciones` / `listOtrosGastos` de gastos y en la
+       alerta `gastos_sin_avion`; el pre-cierre los deja fuera de «sin avión»
+       (`esGastoDeTienda`). Todo lector NUEVO de gastos de la empresa lleva el
+       mismo filtro. **NO se filtran a propósito**: Conciliación y caja chica
+       (las cuentas de banco y el fondo son de VuelaTour: un pago de la tienda
+       también es un cargo del estado de cuenta) ni los avisos «sin facturar»
+       / «bancarios sin conciliar» del pre-cierre.
+     - **El Balance general ya no trae a la tienda** (`TIENDA_LLEVA_SU_BALANCE
+       = true`): no se lee el cardex (`resumenTiendita`), no viaja la llave
+       `inventario`, no se llenan costo / venta / ganancia de la hoja
+       «refacciones» (`llenarCostoVentaRefacciones`) y el bloque «VUELATOUR
+       (empresa)» no suma la utilidad de la tienda: `tienda_utilidad_*` null,
+       llave ADITIVA y ÚLTIMA `tienda_aparte: true`, y `nota` / `nota_pesos`
+       ya no la nombran (la frase «lleva su propio balance» la pinta
+       pyservices bajo el RESULTADO: no repetirla aquí). El util puro
+       (`armarBalanceEmpresa`) conserva la aritmética vieja sin la bandera.
+       Regresar al comportamiento anterior = apagar la constante (no hay
+       bandera en la base).
+     - **El balance de la tienda**: `GET /v1/inventory/tienda/balance`,
+       `…/tienda/balance.xlsx` y `…/tienda/ventas` (`?desde&hasta`; ADMIN y
+       COORDINADOR, Dirección pasa el guard). `TiendaBalanceService` NO
+       calcula ventas, costos ni existencias: pide `tiendaResumen` y
+       `resumenTiendita` a `InventoryService`, lee los gastos TIENDA y los
+       cargos de bodega y los acomoda con `tienda-balance.util.ts` (PURO, con
+       spec sobre los 12 gastos reales). Clases del gasto de la tienda:
+       `COMPRA` (con `compra_id`: se volvió inventario, NO resta — el costo
+       ya trae envío e impuestos prorrateados y resta al vender),
+       `MERCANCIA_POR_REGISTRAR` (REFACCION sin compra: tampoco resta, falta
+       darla de alta) y `OPERACION` (gasto propio: SÍ resta). **Resultado en
+       pesos = utilidad de ventas − gastos de operación**; un gasto en
+       dólares usa SU `tc_gasto` o el oficial de su fecha y, sin ninguno, el
+       resultado queda vacío con su aviso (jamás un USD sumado como MXN).
+       `cargos_a_aviones` = lo que los aviones le compraron (los cargos de
+       bodega, por moneda).
+     - **Escritura**: alta con `unidad_negocio: 'TIENDA'` (solo
+       ADMIN/COORDINADOR/DIRECCION ⇒ si no 403 `GASTO_TIENDA_SOLO_OFICINA`;
+       400 `GASTO_CON_AVION` / `CATEGORIA_NO_ES_DE_TIENDA` — categorías de la
+       tienda: REFACCION, PAQUETERIA, SERVICIOS, OPERACIONES, OTRO); el alta
+       de siempre ni nombra la columna. **Mover un gasto**: `PATCH
+       /v1/expenses/:id/unidad { unidad_negocio }` (ADMIN, COORDINADOR)
+       escribe SOLO la unidad: a TIENDA ⇒ 409 `GASTO_CON_AVION` /
+       `GASTO_ES_CARGO_DE_BODEGA` / `CATEGORIA_NO_ES_DE_TIENDA`; a VUELATOUR ⇒
+       409 `GASTO_DE_COMPRA` si es pago de una compra; mes cerrado ⇒ 409
+       `MES_CERRADO` (invariante 89); repetir la misma unidad no escribe. El
+       PATCH general NO la cambia (400 `UNIDAD_POR_SU_RUTA`) y a un gasto de
+       la tienda no se le pone avión ni vuelo (400 `GASTO_DE_LA_TIENDA`).
+       Ligar a una compra un gasto con avión o vuelo ⇒ 409 `GASTO_CON_AVION`
+       (`compras.assertGastoLigable`). `GET /v1/expenses?unidad=` filtra la
+       lista; el panel pide `VUELATOUR` en Gastos y `TIENDA` en la tienda.
+     - **Bitácora**: `tg_gasto_bitacora` audita `unidad_negocio` (quién movió
+       el gasto y cuándo); en el alta solo se anota si nace de la tienda.
+     - **Datos (10-dic-2026, sin tocar montos)**: 12 gastos quedaron TIENDA
+       (33,919.01 MXN + 3,471.16 USD): 3 pagos de compra (1,145.65 MXN +
+       289.44 USD) y 9 refacciones sueltas sin avión (32,773.36 MXN +
+       3,181.72 USD); 2,240 siguen VUELATOUR. Esos 12 salen de «otros gastos»
+       del Balance general y del Libro Dinero del mes de su fecha. Las 4
+       refacciones sueltas CON avión se quedaron en VuelaTour (son costo de
+       ese avión). Ningún mes estaba cerrado.
+     - **Decisiones tomadas sin el cliente (por confirmar)**: el nombre «Air
+       Shop» y el color; que la utilidad de la tienda y sus compras salgan
+       del resultado de VuelaTour; que las cuentas de banco sigan siendo de
+       VuelaTour (la tienda ve sus pagos y su estado en el banco, no tiene
+       conciliación propia); que el dinero de la tienda lo vean solo
+       Administración y Dirección; las cinco categorías de la tienda.
+     - Specs: `unidad-negocio.util.spec.ts`, `tienda-balance.util.spec.ts`,
+       `tienda-balance.service.spec.ts`,
+       `expenses.service.unidad-negocio.spec.ts`,
+       `aircraft-balance.service.bloque-empresa.spec.ts` y la lista dorada de
+       `aircraft-balance.service.pesos.spec.ts` (`CAMBIOS_0159_GENERAL`).
+
 ## Convenciones NestJS
 
 - **Orden de rutas**: las rutas literales (`taco-live`, `descansos`,
@@ -15416,6 +15517,20 @@ mantenimientos, errores, huerfanos_borrados, desde, hasta, nota}`; nunca
   `lib/admin/facturas-emitidas.ts` (lectura, formulario y aviso ámbar).
 
 ## Migraciones y despliegue
+
+- **DESPLIEGUE DEL 0.0.159 (10-dic-2026; invariante 153, la tienda «Air
+  Shop» aparte).** Migraciones `20261210000001_gasto_unidad_negocio_tienda`
+  (columna + 2 CHECK + trigger + backfill de 12 gastos) y
+  `20261210000002_gasto_bitacora_unidad_negocio`, las dos APLICADAS por MCP
+  el 10-dic-2026 tras su dry-run con filas reales revertidas (DRYRUN_OK) y
+  registradas con la versión del archivo. Orden: migraciones ⇒ pyservices
+  (`0c59eeb`, bandera ADITIVA `empresa.tienda_aparte`; sin ella, libro
+  byte-idéntico) ⇒ API ⇒ panel (pide `?unidad=` y las rutas nuevas: con un
+  API previo rebotaría 400). `GET /v1/version` = 0.0.159. Números que
+  cambian: «otros gastos» de VuelaTour pierde los 12 gastos de la tienda
+  (33,919.01 MXN + 3,471.16 USD, en el mes de cada uno) y el RESULTADO del
+  bloque «VUELATOUR (empresa)» ya no suma la utilidad de la tienda. La
+  cascada de cada avión, el reparto a socios y la conciliación no se mueven.
 
 - **DESPLIEGUE DEL 0.0.113 (28-oct-2026; invariante 109, regla de Mary
   para «Para solicitar a la empresa» de la caja madre).** Sin migración.

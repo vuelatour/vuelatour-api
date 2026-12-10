@@ -8,6 +8,9 @@ jest.mock('./compras.service', () => ({ ComprasService: class {} }));
 jest.mock('./inventario-masivo.service', () => ({
   InventarioMasivoService: class {},
 }));
+jest.mock('./tienda-balance.service', () => ({
+  TiendaBalanceService: class {},
+}));
 
 import {
   ConflictException,
@@ -28,6 +31,7 @@ import { InventoryController } from './inventory.controller';
 import { InventoryService } from './inventory.service';
 import { ComprasService } from './compras.service';
 import { InventarioMasivoService } from './inventario-masivo.service';
+import { TiendaBalanceService } from './tienda-balance.service';
 
 type Servidor = Parameters<typeof request>[0];
 const VIEJA = 'f44cf63f-1698-413f-bdb0-6fdea076df5c';
@@ -77,6 +81,7 @@ describe('InventoryController — eliminar y reordenar ubicaciones', () => {
           { provide: InventoryService, useValue: svc },
           { provide: ComprasService, useValue: {} },
           { provide: InventarioMasivoService, useValue: {} },
+          { provide: TiendaBalanceService, useValue: {} },
         ],
       }).compile();
       app = moduleRef.createNestApplication();

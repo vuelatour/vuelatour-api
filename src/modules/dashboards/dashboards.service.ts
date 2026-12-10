@@ -1,5 +1,9 @@
 import { cierreMesDisponible } from '../../common/cierre-mes-disponible.util';
 import { colPeriodoContable } from '../../common/filtro-periodo-contable.util';
+import {
+  COLUMNA_UNIDAD_NEGOCIO,
+  UNIDAD_TIENDA,
+} from '../../common/unidad-negocio.util';
 import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import {
   corteTs,
@@ -881,6 +885,10 @@ export class DashboardsService {
       // empresa (26-ago); el tablero de TARJETAS sí los conserva — el cargo
       // en la tarjeta corporativa es real, sea de quien sea el gasto.
       .neq('categoria', 'PERSONAL_DUENO')
+      // La tienda es otro negocio (invariante 153): fuera del tablero de
+      // gastos de VuelaTour. El tablero de TARJETAS sí los conserva (el
+      // cargo en la tarjeta es real).
+      .neq(COLUMNA_UNIDAD_NEGOCIO, UNIDAD_TIENDA)
       .gte('fecha_gasto', desde)
       .lte('fecha_gasto', hasta);
     if (error) throw new Error(error.message);
