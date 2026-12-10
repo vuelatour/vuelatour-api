@@ -537,7 +537,12 @@ export class ExpensesController {
     @Body() dto: CambioUnidadGastoDto,
     @CurrentUser() c: AuthenticatedUser,
   ) {
-    return this.expenses.cambiarUnidad(id, dto.unidad_negocio, c.userId);
+    return this.expenses.cambiarUnidad(
+      id,
+      dto.unidad_negocio,
+      c.userId,
+      dto.categoria,
+    );
   }
 
   @Patch(':id')

@@ -48,6 +48,7 @@ import { CATEGORIAS_REPARTIBLES } from './gasto-reparto.util';
 import { mesCalendarioDe } from './fecha-cancun.util';
 import { diaContableDeVuelo } from './fecha-contable.util';
 import { esPagoAfac } from './afac-real.util';
+import { TIENDA_LLEVA_SU_BALANCE, UNIDAD_TIENDA } from './unidad-negocio.util';
 
 type EscalaEmb = { aeronave_id?: string | null };
 type VueloEmb = {
@@ -69,6 +70,12 @@ export interface GastoParaUbicacion {
   aeronave_id: string | null;
   escala_id?: string | null;
   inventario_movimiento_id?: string | null;
+  /**
+   * Unidad de negocio (10-dic-2026, invariante 153). `TIENDA` = gasto de
+   * «Air Shop»: no vive en NINGÚN libro de VuelaTour (ubicación null).
+   * Ausente ⇒ la ubicación de siempre.
+   */
+  unidad_negocio?: string | null;
   escala?: EscalaEmb | EscalaEmb[] | null;
   vuelo?: VueloEmb | VueloEmb[] | null;
   /**
@@ -106,9 +113,22 @@ export type HojaLibroGeneral =
   | 'otros_gastos'
   | 'repartidos'
   | 'inventario'
+  // Con la tienda aparte (invariante 153) el general ya no trae la hoja
+  // «inventario»: el cargo de bodega se ve en su hoja «refacciones».
+  | 'refacciones'
   // Invariante 90: un PERMISO marcado «Pago de AFAC» vive SOLO ahí
   // (resumen «AFAC DEL PERIODO» de la pestaña).
   | 'otros_movimientos';
+
+/**
+ * Hoja del GENERAL de un cargo de bodega a un avión: «inventario» mientras
+ * la tienda vivía dentro del balance de VuelaTour; con la tienda aparte
+ * (`TIENDA_LLEVA_SU_BALANCE`, invariante 153) esa hoja ya no existe y el
+ * cargo se ve en «refacciones».
+ */
+const HOJA_GENERAL_BODEGA: HojaLibroGeneral = TIENDA_LLEVA_SU_BALANCE
+  ? 'refacciones'
+  : 'inventario';
 
 /**
  * Dónde vive el gasto. Invariantes: `aviones.length > 0 ⇔ hoja_avion !=
@@ -195,6 +215,9 @@ function ubicar(
   // `fecha_vuelo` como siempre. Fuente única `diaContableDeVuelo`.
   const diaVuelo = diaContableDeVuelo(vuelo);
 
+  // R0 (invariante 153): un gasto de la tienda «Air Shop» no está en ningún
+  // libro de VuelaTour — jamás un enlace que termine en «no está».
+  if (g.unidad_negocio === UNIDAD_TIENDA) return null;
   // R1: el gasto personal del dueño no es dinero de la empresa.
   if (cat === 'PERSONAL_DUENO') return null;
   // R2: las DOS categorías del pago al vendedor (invariantes 31 y 61)
@@ -305,7 +328,7 @@ function ubicar(
     }
     if (cat === 'INDIRECTO') {
       return g.inventario_movimiento_id
-        ? armar('vuelo', diaVuelo, [avion], 'refacciones', 'inventario')
+        ? armar('vuelo', diaVuelo, [avion], 'refacciones', HOJA_GENERAL_BODEGA)
         : armar('vuelo', diaVuelo, [avion], 'gastos_indirectos', null);
     }
     // TUAS (nota), REFACCION, COMISARIATO y cualquier categoría futura: la
@@ -319,7 +342,13 @@ function ubicar(
       return armar('gasto', diaGasto, [g.aeronave_id], 'permisos', null);
     }
     return g.inventario_movimiento_id
-      ? armar('gasto', diaGasto, [g.aeronave_id], 'refacciones', 'inventario')
+      ? armar(
+          'gasto',
+          diaGasto,
+          [g.aeronave_id],
+          'refacciones',
+          HOJA_GENERAL_BODEGA,
+        )
       : armar('gasto', diaGasto, [g.aeronave_id], 'gastos_indirectos', null);
   }
   return armar('gasto', diaGasto, [], null, 'otros_gastos');

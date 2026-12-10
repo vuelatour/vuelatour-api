@@ -244,6 +244,32 @@ describe('TiendaBalanceService.ventas — los cargos de bodega a los aviones', (
     expect(r.ventas[3]).toMatchObject({ repartido_entre: 2, monto: 50 });
   });
 
+  it('un cargo en dólares sin T.C. propio usa el del día de la venta sellado en la salida (las 10 del 1-sep-2026)', async () => {
+    const { service } = armar({
+      cargosBodega: [
+        { ...CARGOS[1], tc_gasto: null, inventario_movimiento_id: 'm-9' },
+      ],
+      movimientos: [
+        { id: 'm-9', item_id: 'i-2', cantidad: 1, tc_usd_mxn: '17.0077' },
+      ],
+      items: ITEMS,
+    });
+    const r = await service.ventas();
+    expect(r.ventas[0]).toMatchObject({
+      moneda: 'USD',
+      monto: 100,
+      tc: 17.0077,
+      monto_mxn: 1700.77,
+    });
+    expect(r.totales).toEqual({
+      n: 1,
+      mxn: 0,
+      usd: 100,
+      mxn_total: 1700.77,
+      sin_tc_n: 0,
+    });
+  });
+
   it('un cargo en dólares SIN T.C. jamás se suma como pesos: total en pesos vacío', async () => {
     const { service } = armar({
       cargosBodega: [

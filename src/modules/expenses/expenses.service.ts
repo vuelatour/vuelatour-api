@@ -148,7 +148,10 @@ import {
 // compra → recibir → precio → salida. Opcionales: sin los módulos (specs) el
 // alta normal no se entera.
 import { ComprasService } from '../compras/compras.service';
-import type { RolPagoCompra } from '../compras/compras.calculo';
+import {
+  CATEGORIAS_NO_LIGABLES,
+  type RolPagoCompra,
+} from '../compras/compras.calculo';
 
 /**
  * Compra a la que nace ligado un gasto (INTERNO, invariante 101: «Registrar
@@ -295,6 +298,7 @@ import {
   COLUMNA_UNIDAD_NEGOCIO,
   NOMBRE_TIENDA,
   UNIDAD_TIENDA,
+  categoriaPermitidaEnTienda,
   esGastoDeTienda,
   motivoNoEsDeTienda,
   type UnidadNegocio,
@@ -5153,6 +5157,22 @@ export class ExpensesService {
         error: 'GASTO_DE_LA_TIENDA',
       });
     }
+    // …NI CAMBIA A UNA CATEGORÍA QUE OTRO LIBRO REPARTE SOLO (0.0.160): el
+    // fijo se prorratea entre la flota y la nómina tiene su módulo sin mirar
+    // la unidad. Reenviar la categoría que ya tiene no es cambiarla (el
+    // diálogo «Verificar / editar» la manda siempre).
+    if (
+      actual &&
+      esGastoDeTienda(actual) &&
+      dto.categoria !== undefined &&
+      dto.categoria !== actual.categoria &&
+      !categoriaPermitidaEnTienda(dto.categoria)
+    ) {
+      throw new BadRequestException({
+        message: `Este gasto es de ${NOMBRE_TIENDA} y esa categoría no se usa ahí. Usa Paquetería, Servicios, Operaciones u Otro; si en realidad es de VuelaTour, primero usa «Regresar a VuelaTour».`,
+        error: 'CATEGORIA_NO_ES_DE_TIENDA',
+      });
+    }
     // «Pago de AFAC» (invariante 90): eco igual ⇒ fuera del DTO; cambio ⇒
     // oficina, Permiso y la migración (403 / 400 / 503) ANTES de escribir.
     // SOLO DIRECCIÓN (invariante 122): Administración no edita nómina ni
@@ -6018,13 +6038,44 @@ export class ExpensesService {
    * Repetir la misma unidad responde la fila sin escribir. Un gasto que
    * cuenta en un mes CERRADO no se mueve (409 MES_CERRADO, invariante 89).
    * La bitácora (`tg_gasto_bitacora`) registra el antes/después.
+   *
+   * `categoria` (0.0.160, opcional, SOLO hacia la tienda): con qué categoría
+   * queda el gasto en la tienda, en la MISMA escritura — así «Mover a Air
+   * Shop» es un solo paso y la oficina dice qué es: `REFACCION` = mercancía
+   * que falta registrar como compra (no resta al resultado de la tienda) u
+   * otra categoría de la tienda = gasto propio (sí resta). Al cambiarla, la
+   * categoría de ORIGEN no puede ser de las que nunca son de la tienda
+   * (`CATEGORIAS_NO_LIGABLES`: combustible, TUAS, nómina, fijos, comisiones,
+   * gasto personal…: 409 CATEGORIA_NO_SE_MUEVE). Un gasto que ya es de la
+   * tienda se reclasifica igual (salvo el pago de una compra: 409
+   * GASTO_DE_COMPRA). Un gasto REPARTIDO entre aviones no se mueve (409
+   * GASTO_REPARTIDO): sus partes seguirían cargadas a los aviones.
    */
   async cambiarUnidad(
     id: string,
     unidad: UnidadNegocio,
     userId: string,
+    categoria?: string | null,
   ): Promise<Record<string, unknown>> {
     const sb = this.supabase.service;
+    const categoriaNueva =
+      typeof categoria === 'string' && categoria.trim() !== ''
+        ? categoria.trim()
+        : null;
+    if (categoriaNueva != null) {
+      if (unidad !== UNIDAD_TIENDA) {
+        throw new BadRequestException({
+          message: `La categoría solo se elige al mover el gasto a ${NOMBRE_TIENDA}.`,
+          error: 'CATEGORIA_SOLO_HACIA_TIENDA',
+        });
+      }
+      if (!categoriaPermitidaEnTienda(categoriaNueva)) {
+        throw new BadRequestException({
+          message: `Esa categoría no se usa en ${NOMBRE_TIENDA}. Usa Refacción, Paquetería, Servicios, Operaciones u Otro.`,
+          error: 'CATEGORIA_NO_ES_DE_TIENDA',
+        });
+      }
+    }
     const { data: g, error } = await sb
       .from('gasto')
       .select(
@@ -6049,16 +6100,50 @@ export class ExpensesService {
       compra_id: string | null;
       unidad_negocio: string | null;
     };
-    if (fila.unidad_negocio === unidad) {
+    const cambiaCategoria =
+      categoriaNueva != null && categoriaNueva !== fila.categoria;
+    if (fila.unidad_negocio === unidad && !cambiaCategoria) {
       return await this.findById(id);
     }
     if (unidad === UNIDAD_TIENDA) {
-      const motivo = motivoNoEsDeTienda(fila);
+      if (cambiaCategoria && fila.compra_id != null) {
+        throw new ConflictException({
+          message: `Este gasto es el pago de una compra de ${NOMBRE_TIENDA}: su tipo no se cambia aquí.`,
+          error: 'GASTO_DE_COMPRA',
+          details: { compra_id: fila.compra_id },
+        });
+      }
+      if (
+        cambiaCategoria &&
+        fila.unidad_negocio !== UNIDAD_TIENDA &&
+        CATEGORIAS_NO_LIGABLES.includes(fila.categoria ?? '')
+      ) {
+        throw new ConflictException({
+          message: `Los gastos de esa categoría no se mueven a ${NOMBRE_TIENDA}: son de VuelaTour o de sus aviones.`,
+          error: 'CATEGORIA_NO_SE_MUEVE',
+          details: { categoria: fila.categoria },
+        });
+      }
+      const motivo = motivoNoEsDeTienda(
+        cambiaCategoria ? { ...fila, categoria: categoriaNueva } : fila,
+      );
       if (motivo) {
         throw new ConflictException({
           message: motivo.message,
           error: motivo.code,
         });
+      }
+      // REPARTIDO ENTRE AVIONES (0.0.160): las partes de `gasto_reparto`
+      // siguen cargadas a cada avión; un gasto de la tienda no puede ser a
+      // la vez costo de la flota.
+      if (fila.unidad_negocio !== UNIDAD_TIENDA) {
+        const repartos = await fetchRepartos(sb, [id]);
+        if ((repartos.get(id) ?? []).length > 0) {
+          throw new ConflictException({
+            message: `Este gasto está repartido entre aviones: quita el reparto en Otros gastos antes de moverlo a ${NOMBRE_TIENDA}.`,
+            error: 'GASTO_REPARTIDO',
+          });
+        }
       }
     } else if (fila.compra_id != null) {
       throw new ConflictException({
@@ -6073,7 +6158,11 @@ export class ExpensesService {
     await this.candadoMesCerradoGasto(id, {});
     const { error: errUpd } = await sb
       .from('gasto')
-      .update({ unidad_negocio: unidad, updated_by: userId })
+      .update({
+        unidad_negocio: unidad,
+        ...(cambiaCategoria ? { categoria: categoriaNueva } : {}),
+        updated_by: userId,
+      })
       .eq('id', id);
     if (errUpd) throw new Error(errUpd.message);
     return await this.findById(id);
@@ -6343,6 +6432,18 @@ export class ExpensesService {
     userId: string,
   ) {
     const gastoId = gasto.id as string;
+    // UN GASTO DE LA TIENDA NO SE REPARTE ENTRE AVIONES (invariante 153,
+    // 0.0.160): no es costo de la flota. Limpiar un reparto (items vacío)
+    // sí pasa.
+    if (
+      items.length > 0 &&
+      esGastoDeTienda(gasto as { unidad_negocio?: string | null })
+    ) {
+      throw new BadRequestException({
+        message: `Este gasto es de ${NOMBRE_TIENDA}: no se reparte entre aviones. Si en realidad es de VuelaTour, primero usa «Regresar a VuelaTour».`,
+        error: 'GASTO_DE_LA_TIENDA',
+      });
+    }
     if (gasto.vuelo_id) {
       throw new BadRequestException(
         'Este gasto está ligado a un vuelo: su avión se controla por el vuelo, no por reparto manual.',

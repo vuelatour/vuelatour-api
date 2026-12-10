@@ -34,7 +34,7 @@ import {
  * en la forma por COLUMNA que ya corre en prod (`pendienteGasSinAvion`).
  */
 export const GASTO_UBICACION_COLS =
-  'id, categoria, fecha_gasto, monto, vuelo_id, aeronave_id, escala_id, inventario_movimiento_id, escala:escala_id(aeronave_id), vuelo:vuelo_id(fecha_vuelo, aeronave_id, es_externo)';
+  'id, categoria, fecha_gasto, monto, vuelo_id, aeronave_id, escala_id, unidad_negocio, inventario_movimiento_id, escala:escala_id(aeronave_id), vuelo:vuelo_id(fecha_vuelo, aeronave_id, es_externo)';
 
 /**
  * CIERRE DE MES (16-oct-2026, invariante 89): con la migración
@@ -43,7 +43,7 @@ export const GASTO_UBICACION_COLS =
  * destino). Sin ella, `GASTO_UBICACION_COLS` tal cual (0.0.87).
  */
 export const GASTO_UBICACION_COLS_CONTABLE =
-  'id, categoria, fecha_gasto, monto, vuelo_id, aeronave_id, escala_id, inventario_movimiento_id, escala:escala_id(aeronave_id), vuelo:vuelo_id(fecha_vuelo, aeronave_id, es_externo, periodo_contable, fecha_contable)';
+  'id, categoria, fecha_gasto, monto, vuelo_id, aeronave_id, escala_id, unidad_negocio, inventario_movimiento_id, escala:escala_id(aeronave_id), vuelo:vuelo_id(fecha_vuelo, aeronave_id, es_externo, periodo_contable, fecha_contable)';
 
 /**
  * Columnas de la lectura según la sonda del cierre de mes y la del costo

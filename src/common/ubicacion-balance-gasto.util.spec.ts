@@ -157,7 +157,9 @@ describe('R6 — con vuelo: el libro del mes del VUELO', () => {
     ).toMatchObject({
       general: true,
       hoja_avion: 'refacciones',
-      hoja_general: 'inventario',
+      // Con la tienda aparte (invariante 153) el general ya no trae la hoja
+      // «inventario»: el cargo de bodega se ve en «refacciones».
+      hoja_general: 'refacciones',
     });
   });
 
@@ -429,8 +431,19 @@ describe('R7 — sin vuelo: el libro del mes del GASTO', () => {
     ).toMatchObject({
       aviones: [N41],
       hoja_avion: 'refacciones',
-      hoja_general: 'inventario',
+      // Con la tienda aparte (invariante 153) el general ya no trae la hoja
+      // «inventario»: el cargo de bodega se ve en «refacciones».
+      hoja_general: 'refacciones',
     });
+    // Un gasto de la tienda «Air Shop» no vive en ningún libro de VuelaTour
+    // (invariante 153): sin enlace, en vez de uno que termine en «no está».
+    for (const categoria of ['REFACCION', 'PAQUETERIA', 'OTRO']) {
+      expect(
+        ubicacionBalanceDeGasto(
+          sinVuelo({ categoria, aeronave_id: null, unidad_negocio: 'TIENDA' }),
+        ),
+      ).toBeNull();
+    }
     expect(
       ubicacionBalanceDeGasto(
         sinVuelo({ categoria: 'INDIRECTO', aeronave_id: null }),

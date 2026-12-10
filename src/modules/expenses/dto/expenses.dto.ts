@@ -1265,4 +1265,14 @@ export class CambioUnidadGastoDto {
   @ApiProperty({ enum: [...UNIDADES_NEGOCIO] })
   @IsIn(UNIDADES_NEGOCIO)
   unidad_negocio!: UnidadNegocio;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    description:
+      'SOLO hacia TIENDA (0.0.160): con qué categoría queda el gasto en la tienda, en la misma escritura. `REFACCION` = mercancía que falta registrar como compra (no resta al resultado de la tienda); `PAQUETERIA`, `SERVICIOS`, `OPERACIONES` u `OTRO` = gasto propio de la tienda (sí resta). 400 CATEGORIA_NO_ES_DE_TIENDA / CATEGORIA_SOLO_HACIA_TIENDA; 409 CATEGORIA_NO_SE_MUEVE si la categoría de origen nunca es de la tienda. Ausente/null = la categoría no cambia.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  categoria?: string | null;
 }

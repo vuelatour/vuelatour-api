@@ -27,7 +27,10 @@ import { Rol } from '../../common/types/auth.types';
  */
 type Llamada = { tabla: string; metodo: string; args: unknown[] };
 
-function armar(fila: Record<string, unknown> | null = { id: 'g-nuevo' }) {
+function armar(
+  fila: Record<string, unknown> | null = { id: 'g-nuevo' },
+  repartos: Array<Record<string, unknown>> = [],
+) {
   const llamadas: Llamada[] = [];
   const supabase = {
     service: {
@@ -61,7 +64,11 @@ function armar(fila: Record<string, unknown> | null = { id: 'g-nuevo' }) {
         }
         q.maybeSingle = () => Promise.resolve({ data: fila, error: null });
         q.then = (resolve: (v: unknown) => unknown) =>
-          Promise.resolve({ data: [], error: null, count: 0 }).then(resolve);
+          Promise.resolve({
+            data: tabla === 'gasto_reparto' ? repartos : [],
+            error: null,
+            count: 0,
+          }).then(resolve);
         return q;
       },
     },
@@ -213,8 +220,11 @@ describe('cambiarUnidad — «Mover a Air Shop» / «Regresar a VuelaTour» (inv
     unidad_negocio: 'VUELATOUR',
   };
 
-  function armarCambio(fila: Record<string, unknown> | null) {
-    const a = armar(fila);
+  function armarCambio(
+    fila: Record<string, unknown> | null,
+    repartos: Array<Record<string, unknown>> = [],
+  ) {
+    const a = armar(fila, repartos);
     const findById = jest
       .spyOn(a.service, 'findById')
       .mockResolvedValue({ id: 'g-1', leido: true } as never);
@@ -321,6 +331,153 @@ describe('cambiarUnidad — «Mover a Air Shop» / «Regresar a VuelaTour» (inv
       await rechazo(service.cambiarUnidad('g-x', 'TIENDA', 'u-9')),
     ).toEqual({ status: 404, error: 'GASTO_NO_EXISTE' });
     expect(de(llamadas, 'update')).toHaveLength(0);
+  });
+
+  // ───────────── 0.0.160: unidad + categoría en UNA escritura ─────────────
+
+  it('con categoría: mueve y reclasifica en UN solo UPDATE (mercancía o gasto propio)', async () => {
+    for (const categoria of ['REFACCION', 'PAQUETERIA', 'OTRO']) {
+      const { service, llamadas } = armarCambio({
+        ...FILA,
+        categoria: 'INDIRECTO',
+      });
+      await service.cambiarUnidad('g-1', 'TIENDA', 'u-9', categoria);
+      expect(de(llamadas, 'update')).toEqual([
+        { unidad_negocio: 'TIENDA', categoria, updated_by: 'u-9' },
+      ]);
+    }
+  });
+
+  it('la misma categoría que ya tiene no se reescribe', async () => {
+    const { service, llamadas } = armarCambio(FILA);
+    await service.cambiarUnidad('g-1', 'TIENDA', 'u-9', 'OTRO');
+    expect(de(llamadas, 'update')).toEqual([
+      { unidad_negocio: 'TIENDA', updated_by: 'u-9' },
+    ]);
+  });
+
+  it('con categoría, una de origen que no era de la tienda SÍ se mueve (queda con la nueva)', async () => {
+    const { service, llamadas } = armarCambio({ ...FILA, categoria: 'COMIDA' });
+    expect(
+      await rechazo(service.cambiarUnidad('g-1', 'TIENDA', 'u-9', 'OTRO')),
+    ).toBeNull();
+    expect(de(llamadas, 'update')).toHaveLength(1);
+  });
+
+  it('combustible, nómina, fijos, comisiones… no se mueven ni reclasificando (409)', async () => {
+    for (const categoria of ['GAS', 'NOMINA', 'FIJO', 'PERSONAL_DUENO']) {
+      const { service, llamadas } = armarCambio({ ...FILA, categoria });
+      expect(
+        await rechazo(service.cambiarUnidad('g-1', 'TIENDA', 'u-9', 'OTRO')),
+      ).toEqual({ status: 409, error: 'CATEGORIA_NO_SE_MUEVE' });
+      expect(de(llamadas, 'update')).toHaveLength(0);
+    }
+  });
+
+  it('una categoría de destino que no es de la tienda ⇒ 400 sin leer nada', async () => {
+    const { service, llamadas } = armarCambio(FILA);
+    expect(
+      await rechazo(service.cambiarUnidad('g-1', 'TIENDA', 'u-9', 'FIJO')),
+    ).toEqual({ status: 400, error: 'CATEGORIA_NO_ES_DE_TIENDA' });
+    expect(llamadas).toHaveLength(0);
+  });
+
+  it('la categoría solo viaja hacia la tienda: de regreso ⇒ 400', async () => {
+    const { service, llamadas } = armarCambio({
+      ...FILA,
+      unidad_negocio: 'TIENDA',
+    });
+    expect(
+      await rechazo(service.cambiarUnidad('g-1', 'VUELATOUR', 'u-9', 'OTRO')),
+    ).toEqual({ status: 400, error: 'CATEGORIA_SOLO_HACIA_TIENDA' });
+    expect(llamadas).toHaveLength(0);
+  });
+
+  it('un gasto que YA es de la tienda se reclasifica (mercancía ⇄ gasto propio)', async () => {
+    const { service, llamadas } = armarCambio({
+      ...FILA,
+      categoria: 'REFACCION',
+      unidad_negocio: 'TIENDA',
+    });
+    await service.cambiarUnidad('g-1', 'TIENDA', 'u-9', 'PAQUETERIA');
+    expect(de(llamadas, 'update')).toEqual([
+      { unidad_negocio: 'TIENDA', categoria: 'PAQUETERIA', updated_by: 'u-9' },
+    ]);
+  });
+
+  it('…salvo el pago de una compra: su tipo no se cambia aquí (409)', async () => {
+    const { service, llamadas } = armarCambio({
+      ...FILA,
+      categoria: 'REFACCION',
+      compra_id: 'c-22',
+      unidad_negocio: 'TIENDA',
+    });
+    expect(
+      await rechazo(service.cambiarUnidad('g-1', 'TIENDA', 'u-9', 'OTRO')),
+    ).toEqual({ status: 409, error: 'GASTO_DE_COMPRA' });
+    expect(de(llamadas, 'update')).toHaveLength(0);
+  });
+
+  it('repetir la misma unidad y la misma categoría no escribe (reintento)', async () => {
+    const { service, llamadas, candado } = armarCambio({
+      ...FILA,
+      categoria: 'PAQUETERIA',
+      unidad_negocio: 'TIENDA',
+    });
+    await service.cambiarUnidad('g-1', 'TIENDA', 'u-9', 'PAQUETERIA');
+    expect(de(llamadas, 'update')).toHaveLength(0);
+    expect(candado).not.toHaveBeenCalled();
+  });
+
+  it('un gasto REPARTIDO entre aviones no se mueve: sus partes siguen en los aviones (409)', async () => {
+    const { service, llamadas } = armarCambio(FILA, [
+      { gasto_id: 'g-1', aeronave_id: 'a-1', monto: 100 },
+    ]);
+    expect(
+      await rechazo(service.cambiarUnidad('g-1', 'TIENDA', 'u-9')),
+    ).toEqual({ status: 409, error: 'GASTO_REPARTIDO' });
+    expect(de(llamadas, 'update')).toHaveLength(0);
+  });
+});
+
+describe('un gasto de la tienda no vuelve a mezclarse (0.0.160)', () => {
+  const DE_TIENDA = {
+    id: 'g-1',
+    categoria: 'OTRO',
+    monto: 500,
+    moneda: 'MXN',
+    fecha_gasto: '2026-12-10',
+    vuelo_id: null,
+    aeronave_id: null,
+    escala_id: null,
+    unidad_negocio: 'TIENDA',
+  };
+
+  it('no se reparte entre aviones: 400 GASTO_DE_LA_TIENDA sin escribir', async () => {
+    const { service, llamadas } = armar();
+    jest.spyOn(service, 'findById').mockResolvedValue(DE_TIENDA as never);
+    expect(
+      await rechazo(
+        service.putReparto('g-1', [{ aeronave_id: 'a-1', monto: 100 }], 'u-1'),
+      ),
+    ).toEqual({ status: 400, error: 'GASTO_DE_LA_TIENDA' });
+    expect(de(llamadas, 'insert')).toHaveLength(0);
+    expect(de(llamadas, 'update')).toHaveLength(0);
+  });
+
+  it('el PATCH general no lo pasa a una categoría que otro libro reparte solo (fijo, nómina, combustible)', async () => {
+    for (const categoria of [
+      CategoriaGasto.FIJO,
+      CategoriaGasto.NOMINA,
+      CategoriaGasto.GAS,
+    ]) {
+      const { service, llamadas } = armar();
+      jest.spyOn(service, 'findById').mockResolvedValue(DE_TIENDA as never);
+      expect(
+        await rechazo(service.update('g-1', { categoria }, 'u-1', Rol.ADMIN)),
+      ).toEqual({ status: 400, error: 'CATEGORIA_NO_ES_DE_TIENDA' });
+      expect(de(llamadas, 'update')).toHaveLength(0);
+    }
   });
 });
 

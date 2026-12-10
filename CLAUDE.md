@@ -14775,6 +14775,43 @@ PartialType(CreateEscalaDto)`), así que son operación tanto como el
        `expenses.service.unidad-negocio.spec.ts`,
        `aircraft-balance.service.bloque-empresa.spec.ts` y la lista dorada de
        `aircraft-balance.service.pesos.spec.ts` (`CAMBIOS_0159_GENERAL`).
+     - **0.0.160 (10-dic-2026, mismo día; SIN migración) — lo que faltaba
+       para que los dos negocios no se vuelvan a mezclar**:
+       - **Mover es UNA escritura y la oficina dice qué es**: `PATCH
+         :id/unidad` acepta `categoria` (opcional, SOLO hacia TIENDA, de las
+         cinco de la tienda): `REFACCION` = mercancía que falta registrar
+         como compra (NO resta al resultado de la tienda) y cualquier otra =
+         gasto propio (SÍ resta). Antes el panel hacía dos PATCH (categoría
+         REFACCION y luego unidad) y TODO lo movido quedaba como «mercancía
+         por registrar»: un envío o un servicio de la tienda no restaba
+         nunca. 400 `CATEGORIA_NO_ES_DE_TIENDA` / `CATEGORIA_SOLO_HACIA_TIENDA`;
+         409 `CATEGORIA_NO_SE_MUEVE` si la categoría de ORIGEN es de
+         `CATEGORIAS_NO_LIGABLES` (combustible, TUAS, nómina, fijos,
+         comisiones, gasto personal…); un gasto que ya es de la tienda se
+         reclasifica igual, salvo el pago de una compra (409
+         `GASTO_DE_COMPRA`). Sin `categoria`, la conducta del 0.0.159.
+       - **Un gasto REPARTIDO entre aviones no se mueve** (409
+         `GASTO_REPARTIDO`): sus partes de `gasto_reparto` seguirían
+         cargadas a cada avión. Y al revés: `reemplazarRepartoDeGasto`
+         rechaza un gasto de la tienda (400 `GASTO_DE_LA_TIENDA`; limpiar el
+         reparto sí pasa).
+       - **El PATCH general no saca a un gasto de la tienda de sus
+         categorías** (400 `CATEGORIA_NO_ES_DE_TIENDA`; reenviar la que ya
+         tiene no cuenta): el pool de FIJO del reparto y la nómina leen por
+         categoría sin mirar la unidad. Un lector NUEVO que sume por
+         categoría sin `.neq(unidad, TIENDA)` reabre el hueco.
+       - **«Ver en balance» no manda a donde el gasto ya no está**:
+         `ubicacionBalanceDeGasto` devuelve `null` para un gasto de la
+         tienda (el lector ya trae `unidad_negocio`) y el cargo de bodega
+         dice hoja del general `refacciones` (la hoja `inventario` ya no
+         existe con `TIENDA_LLEVA_SU_BALANCE`).
+       - **Ventas en dólares sin T.C. propio**: `tienda/ventas` usa el T.C.
+         sellado en la SALIDA (`inventario_movimiento.tc_usd_mxn`) cuando el
+         gasto no trae `tc_gasto` (las 10 del 1-sep-2026: 17.0077). No
+         cambia ningún número del balance: es la columna en pesos de la
+         lista.
+       - Prod al desplegar (solo lectura): 12 gastos TIENDA, 0 con reparto,
+         0 con categoría ajena, 0 pagos de compra sin marca.
 
 ## Convenciones NestJS
 
@@ -15517,6 +15554,11 @@ mantenimientos, errores, huerfanos_borrados, desde, hasta, nota}`; nunca
   `lib/admin/facturas-emitidas.ts` (lectura, formulario y aviso ámbar).
 
 ## Migraciones y despliegue
+
+- **DESPLIEGUE DEL 0.0.160 (10-dic-2026; invariante 153, cierre de
+  huecos).** Sin migración. Orden: API ⇒ panel (el panel manda `categoria`
+  en `PATCH :id/unidad`: con un API previo rebotaría 400 «property categoria
+  should not exist»). `GET /v1/version` = 0.0.160. Ningún número cambia.
 
 - **DESPLIEGUE DEL 0.0.159 (10-dic-2026; invariante 153, la tienda «Air
   Shop» aparte).** Migraciones `20261210000001_gasto_unidad_negocio_tienda`

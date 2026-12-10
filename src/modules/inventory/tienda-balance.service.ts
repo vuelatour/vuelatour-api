@@ -51,6 +51,11 @@ export interface VentaTiendaFila {
   repartido_entre: number;
   monto: number;
   moneda: string;
+  /**
+   * T.C. del cargo: el del gasto o, si no lo trae (las salidas del
+   * 1-sep-2026), el del día de la venta sellado en la salida del cardex —
+   * el mismo con el que el cardex calcula la utilidad.
+   */
   tc: number | null;
   /** El monto en pesos (USD × su T.C.); null si es USD sin T.C. */
   monto_mxn: number | null;
@@ -222,9 +227,10 @@ export class TiendaBalanceService {
       id: string;
       item_id: string;
       cantidad: number | string | null;
+      tc_usd_mxn: number | string | null;
     }>(
       'inventario_movimiento',
-      'id, item_id, cantidad',
+      'id, item_id, cantidad, tc_usd_mxn',
       gastos
         .map((g) => g.inventario_movimiento_id)
         .filter((x): x is string => x != null),
@@ -255,22 +261,27 @@ export class TiendaBalanceService {
     let sinTc = 0;
     const ventas: VentaTiendaFila[] = gastos.map((g) => {
       const monto = num(g.monto) ?? 0;
-      const tc = num(g.tc_gasto);
+      const mov = g.inventario_movimiento_id
+        ? movPorId.get(g.inventario_movimiento_id)
+        : undefined;
+      // El T.C. del gasto o, sin él, el del día de la venta que selló la
+      // salida del cardex (invariante 8): un solo T.C. por venta.
+      const tcGasto = num(g.tc_gasto);
+      const tcSalida = mov ? num(mov.tc_usd_mxn) : null;
+      const tc =
+        tcGasto != null && tcGasto > 0
+          ? tcGasto
+          : tcSalida != null && tcSalida > 0
+            ? tcSalida
+            : null;
       const esUsd = g.moneda === 'USD';
-      const montoMxn = !esUsd
-        ? monto
-        : tc != null && tc > 0
-          ? round2(monto * tc)
-          : null;
+      const montoMxn = !esUsd ? monto : tc != null ? round2(monto * tc) : null;
       totales.n += 1;
       if (esUsd) {
         totales.usd = round2(totales.usd + monto);
         if (montoMxn != null) usdEnMxn = round2(usdEnMxn + montoMxn);
         else sinTc += 1;
       } else totales.mxn = round2(totales.mxn + monto);
-      const mov = g.inventario_movimiento_id
-        ? movPorId.get(g.inventario_movimiento_id)
-        : undefined;
       const item = mov ? itemPorId.get(mov.item_id) : undefined;
       return {
         gasto_id: g.id,
