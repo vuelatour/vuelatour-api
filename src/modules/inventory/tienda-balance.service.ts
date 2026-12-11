@@ -2,7 +2,9 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { SupabaseService } from '../supabase/supabase.service';
 import {
   PyservicesService,
+  type LibroVista,
   type TablaHojaPayload,
+  type TablaXlsxPayload,
 } from '../pyservices/pyservices.service';
 import { InventoryService } from './inventory.service';
 import {
@@ -397,6 +399,46 @@ export class TiendaBalanceService {
   async balanceXlsx(
     q: { desde?: string; hasta?: string } = {},
   ): Promise<{ buffer: Buffer; filename: string }> {
+    const buffer = await this.pyservices.generateTablaXlsx(
+      await this.payloadLibro(q),
+    );
+    return { buffer, filename: XLSX_FILENAME };
+  }
+
+  /**
+   * El MISMO libro del Excel como JSON para verlo EN PANTALLA (11-dic-2026,
+   * invariante 154; pedido: «en la tienda, en el balance, falta la vista
+   * como en excel como se ve en los otros balances»). El payload es el de
+   * `balanceXlsx` (`payloadLibro`, UNA sola armadura): pantalla y descarga
+   * no pueden traer números distintos. El API solo TRANSPORTA el libro.
+   */
+  async balanceLibro(q: { desde?: string; hasta?: string } = {}): Promise<{
+    libro: LibroVista;
+    desde: string | null;
+    hasta: string | null;
+    archivo: string;
+  }> {
+    const libro = await this.pyservices.generateTablaLibro({
+      ...(await this.payloadLibro(q)),
+      archivo: XLSX_FILENAME,
+      generado: new Date().toISOString(),
+    });
+    return {
+      libro,
+      desde: q.desde ?? null,
+      hasta: q.hasta ?? null,
+      archivo: XLSX_FILENAME,
+    };
+  }
+
+  /**
+   * Las cuatro hojas del libro de la tienda (Resumen, Ventas, Gastos,
+   * Inventario) con los números de `armar`. La comparten el .xlsx y la vista
+   * en pantalla: lo que se ve es lo que se descarga.
+   */
+  private async payloadLibro(
+    q: { desde?: string; hasta?: string } = {},
+  ): Promise<TablaXlsxPayload> {
     const b = await this.armar(q);
     const { gastos, ventas, hoja } = b._detalle;
     const periodoTxt = b.periodo
@@ -524,13 +566,12 @@ export class TiendaBalanceService {
         hoja.total_utilidad_mxn,
       ],
     };
-    const buffer = await this.pyservices.generateTablaXlsx({
+    return {
       titulo: `Balance ${NOMBRE_TIENDA}`,
       subtitulo: periodoTxt,
       columnas: resumen.columnas,
       filas: [],
       hojas: [resumen, hojaVentas, hojaGastos, hojaInventario],
-    });
-    return { buffer, filename: XLSX_FILENAME };
+    };
   }
 }

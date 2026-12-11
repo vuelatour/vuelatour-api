@@ -28,6 +28,18 @@ interface Mundo {
   aviones?: Record<string, unknown>[];
 }
 
+/** Libro JSON de pyservices: el API solo lo TRANSPORTA (no lee una celda). */
+const LIBRO_FALSO = {
+  version: 1,
+  titulo: 'Balance Air Shop',
+  archivo: 'balance-air-shop.xlsx',
+  generado: '2026-12-11T15:00:00.000Z',
+  ancho_columna_default: 8.43,
+  alto_fila_default: 15,
+  estilos: [],
+  hojas: [],
+};
+
 function armar(mundo: Mundo = {}) {
   const consultas: Consulta[] = [];
   const supabase = {
@@ -120,6 +132,7 @@ function armar(mundo: Mundo = {}) {
   };
   const pyservices = {
     generateTablaXlsx: jest.fn().mockResolvedValue(Buffer.from('xlsx')),
+    generateTablaLibro: jest.fn().mockResolvedValue(LIBRO_FALSO),
   };
   const service = new TiendaBalanceService(
     supabase,
@@ -531,5 +544,69 @@ describe('TiendaBalanceService.balance — el resultado de la tienda', () => {
       10000,
       2000,
     ]);
+  });
+
+  it('la vista en pantalla manda a pyservices el MISMO payload del Excel + archivo y generado', async () => {
+    const mundo = {
+      gastosTienda: GASTOS,
+      cargosBodega: CARGOS,
+      movimientos: MOVS,
+      items: ITEMS,
+      aviones: AVIONES,
+    };
+    const a = armar(mundo);
+    await a.service.balanceXlsx({ desde: '2026-11-01', hasta: '2026-11-30' });
+    const b = armar(mundo);
+    const antes = Date.now();
+    const r = await b.service.balanceLibro({
+      desde: '2026-11-01',
+      hasta: '2026-11-30',
+    });
+    const despues = Date.now();
+
+    const delExcel = (
+      a.pyservices.generateTablaXlsx.mock.calls as unknown[][]
+    )[0][0] as Record<string, unknown>;
+    const llamadas = b.pyservices.generateTablaLibro.mock.calls as unknown[][];
+    expect(llamadas).toHaveLength(1);
+    const { archivo, generado, ...delLibro } = llamadas[0][0] as Record<
+      string,
+      unknown
+    > & { archivo: string; generado: string };
+    // Una sola armadura: pantalla y descarga no pueden traer otros números.
+    expect(delLibro).toEqual(delExcel);
+    expect(archivo).toBe('balance-air-shop.xlsx');
+    const t = Date.parse(generado);
+    expect(t).toBeGreaterThanOrEqual(antes);
+    expect(t).toBeLessThanOrEqual(despues);
+    // El .xlsx NO se genera para pintar la pantalla.
+    expect(b.pyservices.generateTablaXlsx).not.toHaveBeenCalled();
+
+    // El API solo transporta el libro: sale tal cual lo dio pyservices.
+    expect(r).toEqual({
+      libro: LIBRO_FALSO,
+      desde: '2026-11-01',
+      hasta: '2026-11-30',
+      archivo: 'balance-air-shop.xlsx',
+    });
+    expect(r.libro).toBe(LIBRO_FALSO);
+  });
+
+  it('la vista en pantalla sin periodo devuelve desde/hasta en null (todo el historial)', async () => {
+    const { service } = armar();
+    const r = await service.balanceLibro();
+    expect(r.desde).toBeNull();
+    expect(r.hasta).toBeNull();
+    expect(r.archivo).toBe('balance-air-shop.xlsx');
+  });
+
+  it('la vista en pantalla con el periodo al revés ⇒ 400 sin leer nada ni llamar a pyservices', async () => {
+    const { service, consultas, inventory, pyservices } = armar();
+    await expect(
+      service.balanceLibro({ desde: '2026-12-01', hasta: '2026-11-01' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(consultas).toHaveLength(0);
+    expect(inventory.tiendaResumen).not.toHaveBeenCalled();
+    expect(pyservices.generateTablaLibro).not.toHaveBeenCalled();
   });
 });

@@ -398,6 +398,18 @@ export interface CajaChicaReposicionPayload {
   sin_filas: string;
 }
 
+/**
+ * La tabla pedida como LIBRO EN PANTALLA (`POST /pdf/tabla-libro`,
+ * 11-dic-2026): el payload del .xlsx TAL CUAL más dos metadatos que
+ * pyservices copia a la raíz del libro.
+ */
+export interface TablaLibroPayload extends TablaXlsxPayload {
+  /** Nombre con el que se descargaría el .xlsx. */
+  archivo?: string | null;
+  /** Cuándo se armó (ISO). */
+  generado?: string | null;
+}
+
 export interface TablaHojaPayload {
   titulo: string;
   subtitulo?: string;
@@ -3047,6 +3059,16 @@ export class PyservicesService {
   /** Export genérico de cualquier tabla a Excel. */
   async generateTablaXlsx(payload: TablaXlsxPayload): Promise<Buffer> {
     return this.postForBuffer('/pdf/tabla-xlsx', payload);
+  }
+
+  /**
+   * La MISMA tabla como JSON para la VISTA EN PANTALLA (11-dic-2026,
+   * invariante 154; primer uso: el Balance de Air Shop). Mismo payload que
+   * `generateTablaXlsx` + `archivo` (el nombre de la descarga) y `generado`:
+   * pyservices arma UN libro y de él salen el .xlsx y este JSON.
+   */
+  async generateTablaLibro(payload: TablaLibroPayload): Promise<LibroVista> {
+    return this.postForJson<LibroVista>('/pdf/tabla-libro', payload, 30_000);
   }
 
   /**

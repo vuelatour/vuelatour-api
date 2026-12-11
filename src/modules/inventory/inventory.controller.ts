@@ -155,6 +155,16 @@ export class InventoryController {
     });
   }
 
+  @Get('tienda/balance/libro')
+  @Roles(...ROLES_DINERO_TIENDA)
+  @ApiOperation({
+    summary:
+      'El balance de la tienda «Air Shop» como LIBRO JSON para verlo en pantalla como hoja de cálculo (11-dic-2026, invariante 154): el MISMO libro de tienda/balance.xlsx (hojas Resumen, Ventas, Gastos e Inventario; mismo payload, mismo libro en pyservices). Respuesta: {libro, desde, hasta, archivo} (desde/hasta null = todo el historial). Mismos parámetros y mismos roles que la descarga: solo ADMIN y COORDINADOR.',
+  })
+  tiendaBalanceLibro(@Query() q: TiendaResumenQuery) {
+    return this.tiendaBalanceSvc.balanceLibro(q);
+  }
+
   @Get('tienda/ventas')
   @Roles(...ROLES_DINERO_TIENDA)
   @ApiOperation({

@@ -14813,6 +14813,43 @@ PartialType(CreateEscalaDto)`), así que son operación tanto como el
        - Prod al desplegar (solo lectura): 12 gastos TIENDA, 0 con reparto,
          0 con categoría ajena, 0 pagos de compra sin marca.
 
+154. **EL BALANCE DE LA TIENDA TAMBIÉN SE VE COMO EXCEL EN PANTALLA
+     (11-dic-2026, API 0.0.161, SIN migración).** Pedido del cliente con la
+     captura de Air Shop → Balance: «en la tienda, en el balance, falta la
+     vista como en excel como se ve en los otros balances». Es el «libro en
+     pantalla» del invariante 52 aplicado al libro de la tienda:
+     - `GET /v1/inventory/tienda/balance/libro?desde&hasta` ⇒ `{ libro,
+       desde, hasta, archivo }` (`desde`/`hasta` en null = todo el
+       historial; `archivo` = `balance-air-shop.xlsx`). **MISMOS roles**
+       (`ROLES_DINERO_TIENDA`: ADMIN y COORDINADOR; Dirección pasa) y
+       **MISMOS parámetros** (`TiendaResumenQuery`) que la descarga
+       `tienda/balance.xlsx`: quien no puede bajar el Excel tampoco lo ve.
+     - **UNA sola armadura**: `TiendaBalanceService.payloadLibro(q)` arma las
+       cuatro hojas (Resumen, Ventas, Gastos, Inventario) y la comparten
+       `balanceXlsx` y `balanceLibro` — el libro en pantalla manda a
+       pyservices EXACTAMENTE el payload del Excel más `archivo` y
+       `generado` (metadatos de la raíz del libro). Pantalla y descarga no
+       pueden traer números distintos; jamás un segundo armador para la
+       vista.
+     - **El API solo TRANSPORTA** (`PyservicesService.generateTablaLibro` →
+       `POST /pdf/tabla-libro` de pyservices, `LibroVista` versión 1): no
+       lee ni recalcula una celda. El libro de la tienda sale del export
+       genérico de tablas (`tabla_xlsx.construir_tabla`), así que
+       `generateTablaLibro` sirve para CUALQUIER export de `tabla-xlsx` que
+       algún día se quiera ver en pantalla (mismo payload + `archivo` /
+       `generado`).
+     - **Orden de despliegue**: pyservices (ruta `tabla-libro`) ⇒ compuerta
+       `GET /v1/version` con el `pyservices.commit` nuevo ⇒ API 0.0.161 ⇒
+       panel. Con el API nuevo y un pyservices viejo la vista responde el
+       error de pyservices (404) y la pantalla de siempre («Resumen») y la
+       descarga siguen funcionando: nada de lo que ya existía depende de la
+       ruta nueva.
+     - Specs: `tienda-balance.service.spec.ts` (el payload del libro ==
+       el del Excel + `archivo`/`generado`; sin periodo ⇒ null; periodo al
+       revés ⇒ 400 sin leer ni llamar a pyservices) e
+       `inventory.controller.tienda-libro.spec.ts` (HTTP real: roles
+       idénticos a los del Excel, DTO, respuesta tal cual).
+
 ## Convenciones NestJS
 
 - **Orden de rutas**: las rutas literales (`taco-live`, `descansos`,
