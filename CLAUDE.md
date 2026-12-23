@@ -14850,6 +14850,132 @@ PartialType(CreateEscalaDto)`), así que son operación tanto como el
        `inventory.controller.tienda-libro.spec.ts` (HTTP real: roles
        idénticos a los del Excel, DTO, respuesta tal cual).
 
+155. **CAJA CHICA: «CERRAR CAJA» GUIADO Y EL AUMENTO DE FONDO COMO
+     MOVIMIENTO PROPIO (23-dic-2026, API 0.0.162, migración
+     `20261223000001`).** Dos reportes de Marie (caja madre) del mismo día:
+     «ya se dio de baja un piloto, pero este piloto gastó todo su fondo en
+     efectivo […] si le doy reembolsar en mi caja, se me va a mover todo» y
+     «para aumento de fondo […] me metí en editar y coloqué ahí más fondo
+     […] le tuve que poner en reposición 2000 más […] esos 2000 solo son de
+     aumento de fondo y no de reembolso de gastos». Antes: desactivar una
+     caja era un interruptor sin confirmación, las cerradas no se veían, y el
+     monto del fondo se editaba sin rastro — TODO el historial se recalculaba
+     con el monto de HOY (el Excel de Gregorio decía «por reponer que venía
+     de antes $1,999.70» donde había un aumento de $2,000).
+     - **Bitácora del fondo**: tabla `caja_chica_fondo_cambio` (`motivo` ∈
+       CAMBIO_MONTO | CIERRE | REAPERTURA, `monto_anterior`, `monto_nuevo`,
+       `fecha`, `fondo_origen_id` = la caja madre DE ESE MOMENTO, `notas`,
+       `created_by`). El efectivo que nace de un cambio o de un cierre (la
+       entrega de la diferencia, la devolución al cerrar) es un **AJUSTE con
+       signo** marcado con `caja_chica_movimiento.cambio_fondo_id`, y su
+       espejo en la madre lleva la misma marca. **No hay tipo de movimiento
+       nuevo** a propósito: todo lector del saldo sigue dando la misma cifra
+       y un AJUSTE no corta el periodo de una reposición. Las llaves foráneas
+       nuevas van SIN regla de borrado: un renglón de bitácora no se quita
+       mientras un movimiento lo cite (las compensaciones borran primero el
+       movimiento y después la bitácora).
+     - **El libro usa el fondo que la caja tenía en cada renglón** (fuente
+       única `common/caja-chica-saldo.util.ts`): `cargarLibro` mete cada
+       CAMBIO_MONTO como renglón SINTÉTICO `origen: 'fondo'`, `tipo:
+       'CAMBIO_FONDO'`, `monto: 0`, con `fondo_anterior`/`fondo_nuevo`;
+       `historialConSaldo` ancla el nominal HACIA ATRÁS desde el
+       `monto_fondo` de hoy y cada fila gana `fondo_vigente`. **Un libro sin
+       bitácora sale byte-idéntico** (ni la llave `fondo_vigente`).
+       `tramoDeReposicion` gana `cambios_fondo`, `total_cambio_fondo` y
+       `fondo_vigente`. Caso Gregorio (5,000 → 7,000 el 21-dic, reposición de
+       $6,975.00): por reponer de antes $0.00, Σ gastos $4,975.00, aumento
+       de fondo $2,000.00, por reponer $6,974.70, diferencia +$0.30. La
+       migración SIEMBRA ese renglón (un segundo antes de su reposición, con
+       guarda: reaplicar no duplica).
+     - **La caja madre no pierde el cuadre** (`common/caja-chica-madre.util.ts`):
+       `resumenCajaMadre` recibe los eventos de sus cajas (`eventosHijas`) y
+       devuelve `cambio_fondo_propio` (SIEMPRE presente; 0 sin cambios):
+       `efectivo_esperado = fondo_propio − cambio_fondo_propio − salidas`.
+       Cuenta solo los eventos POSTERIORES a la última reposición de la madre
+       (`efectoHijaEnFondoPropio`: CAMBIO_MONTO = anterior − nuevo; CIERRE =
+       +monto_anterior; REAPERTURA = −monto_nuevo) más los cambios del fondo
+       de la propia madre. `por_solicitar` NO cambió de fórmula (invariante
+       109). Cerrar una caja de $4,000 con saldo $0: `asignado` −4,000,
+       `fondo_propio` +4,000, «Para solicitar» +4,000 y «Diferencia» igual
+       (sin el ancla brincaba −4,000). El renglón sembrado de Gregorio
+       corrige −$2,000 la «Diferencia» que la madre veía.
+     - **Rutas nuevas (ADMIN/FACTURACION, declaradas antes de `PATCH
+       fondos/:id`; los POST responden 200)**:
+       `GET caja-chica/fondos/:id/cierre` (vista previa `DatosCierreCaja`:
+       `saldo_libro`, `efectivo_en_caja`, `se_le_debe`, `por_reponer`,
+       `gastos_pendientes {n, total}`, `usuario_inactivo`, `caja_madre`,
+       `puede_cerrar`, `codigo_bloqueo`, `motivo_bloqueo`),
+       `POST …/cerrar {efectivo_devuelto?, fecha?, notas?}`,
+       `POST …/reabrir {notas?}` y
+       `POST …/monto {monto_fondo, entregado?, fecha?, notas?}`.
+       - **Cerrar** (`cerrarFondo`): 409 `CAJA_YA_CERRADA`,
+         `CAJA_FONDEA_OTRAS`, `CAJA_CON_SALDO_A_FAVOR` (el libro dice que se
+         le DEBE: primero su reposición —así queda su Excel— o un ajuste) y
+         `CAJA_CON_EFECTIVO` cuando conserva efectivo y `efectivo_devuelto`
+         no viene (todos con `details` = la vista previa). `true` ⇒ AJUSTE
+         −saldo marcado + espejo +saldo en la madre («Devolución por cierre
+         de caja»); `false` ⇒ cierra y el saldo queda pendiente a la vista.
+         Orden: bitácora CIERRE → movimiento → `activo = false` → `usuario.
+         tiene_fondo_caja = false`; cada paso compensa los anteriores.
+         Respuesta: el fondo + `resumen_cierre` + `movimiento_id`. **Una caja
+         que gastó todo se cierra sin reponerle**: lo gastado deja de
+         esperarse de esa persona y pasa a «Para solicitar» de la madre.
+       - **Reabrir** (`reabrirFondo`): 409 `CAJA_YA_ABIERTA`,
+         `USUARIO_DADO_DE_BAJA`, `CAJA_MADRE_CERRADA`; anota REAPERTURA y NO
+         deshace la devolución del cierre.
+       - **Cambiar el monto** (`cambiarMontoFondo`): 409 `CAJA_CERRADA`;
+         mismo monto ⇒ no escribe nada (`cambio: null`); `entregado` solo en
+         caja de fondo fijo con monto previo (400 `ENTREGA_NO_APLICA`);
+         fecha ≤ hoy y ≥ la del último cambio del fondo. Orden: bitácora →
+         `monto_fondo` → (con `entregado`) AJUSTE por la diferencia marcado
+         + espejo de signo contrario («Aumento de fondo: de $x a $y»); cada
+         paso compensa. Respuesta: el fondo + `cambio {id, fecha,
+         monto_anterior, monto_nuevo, diferencia}` + `movimiento_id`.
+     - **El `PATCH fondos/:id` de siempre pasa por la bitácora**: `monto_fondo`
+       distinto ⇒ `cambiarMontoFondo` (sin entrega); `activo: false` ⇒
+       `cerrarFondo` (con efectivo responde 409 `CAJA_CON_EFECTIVO`: ya no se
+       cierra a ciegas); `activo: true` ⇒ `reabrirFondo`. Ningún camino
+       escribe `monto_fondo` o `activo` sin su renglón.
+     - **Una caja CERRADA no se mueve**: registrar, corregir o eliminar un
+       movimiento ⇒ 409 `CAJA_CERRADA` («reábrela»). El AJUSTE marcado no
+       cambia de tipo ni de monto a mano (409
+       `MOVIMIENTO_DE_CAMBIO_DE_FONDO`); su fecha y notas sí, y el espejo
+       sigue la fecha. Eliminarlo se lleva su espejo; el cambio de monto
+       queda en la bitácora.
+     - **Lecturas ADITIVAS**: `GET fondos` ⇒ `cerradas` (cuántas hay; solo en
+       la lista de abiertas) y, con `activo=false`, `cierre {fecha,
+       por_nombre, notas} | null` por caja (null = cerrada antes de la
+       bitácora); `GET fondos/:id` ⇒ renglones con `etiqueta` («Aumento de
+       fondo», «Entrega del aumento de fondo», «Devolución por cierre de
+       caja»…), `fondo_anterior`/`fondo_nuevo`, `cambio_fondo_id`, la llave
+       `cierre` solo en cajas cerradas, `usuario.estado` y
+       `resumen_madre.cambio_fondo_propio`. Los renglones de siempre no ganan
+       llaves. **La app no cambia**: `getMyHistorial` filtra los renglones
+       `origen: 'fondo'` (su efecto ya viene en `por_reponer_despues`) y
+       nombra la entrega con su etiqueta.
+     - **Excel** (`caja-chica-reposicion-xlsx.ts`; pyservices NO cambia): el
+       cambio de fondo es un renglón sin gasto ni reintegro; en los totales,
+       después de «Σ gastos…», «Aumento/Reducción de fondo en el periodo»
+       («De $x a $y · no es reembolso de gastos») y los ajustes marcados van
+       aparte («Entregas / devoluciones por cambio de fondo o cierre») de
+       «Reintegros / ajustes del periodo» — las dos líneas suman
+       `total_otros`. «Monto del fondo» del encabezado = el del periodo. El
+       Excel de la MADRE lleva un aviso por cada cambio de fondo de sus cajas
+       dentro del periodo (`avisosCambiosDeHijas`, best-effort).
+     - **Baja de un usuario** (`users.service.update`): NO cierra la caja
+       (cerrarla pide decidir qué pasó con el efectivo). La respuesta de una
+       baja con caja abierta gana `caja_abierta: { fondo_id }` (best-effort,
+       nunca falla la baja) para que el panel mande a cerrarla.
+     - **Decisiones tomadas sin el cliente, por confirmar**: no se cierra una
+       caja a la que se le debe; el panel no ofrece fecha para cerrar ni para
+       cambiar el fondo (siempre hoy; el API la acepta); el renglón sembrado
+       de Gregorio; la baja solo avisa.
+     - Specs: `common/caja-chica-cambio-fondo.util.spec.ts` (libro y cuadre
+       de la madre, casos Gregorio y Saab), `caja-chica.service.cierre-fondo.spec.ts`
+       (cerrar/reabrir/cambiar, compensaciones, candados, PATCH de siempre,
+       lecturas), `caja-chica-reposicion-xlsx.cambio-fondo.spec.ts` y
+       `users.service.caja-abierta.spec.ts`.
+
 ## Convenciones NestJS
 
 - **Orden de rutas**: las rutas literales (`taco-live`, `descansos`,
@@ -15591,6 +15717,21 @@ mantenimientos, errores, huerfanos_borrados, desde, hasta, nota}`; nunca
   `lib/admin/facturas-emitidas.ts` (lectura, formulario y aviso ámbar).
 
 ## Migraciones y despliegue
+
+- **DESPLIEGUE DEL 0.0.162 (23-dic-2026; invariante 155, cerrar caja
+  guiado y aumento de fondo aparte).** Migración
+  `20261223000001_caja_chica_cierre_y_cambio_fondo` (tabla
+  `caja_chica_fondo_cambio`, columna `caja_chica_movimiento.cambio_fondo_id`
+  y UN renglón sembrado: Gregorio 5,000 → 7,000), APLICADA por MCP el
+  23-dic-2026 tras su dry-run con escrituras reales revertidas (DRYRUN_OK) y
+  registrada con la versión del archivo. Orden: migración ⇒ API ⇒ panel (el
+  panel llama las rutas nuevas `cierre`/`cerrar`/`reabrir`/`monto`: con un
+  API previo responderían 404). pyservices no cambia. `GET /v1/version` =
+  0.0.162. Números que cambian al desplegar: el Excel de la reposición de
+  Gregorio del 21-dic separa $4,975.00 de gastos y $2,000.00 de aumento de
+  fondo, y la «Diferencia» de la caja madre se corrige −$2,000.00 (ese
+  aumento salió de su caja y no era gasto). Nada más se mueve: sin bitácora
+  cada libro sale idéntico.
 
 - **DESPLIEGUE DEL 0.0.160 (10-dic-2026; invariante 153, cierre de
   huecos).** Sin migración. Orden: API ⇒ panel (el panel manda `categoria`

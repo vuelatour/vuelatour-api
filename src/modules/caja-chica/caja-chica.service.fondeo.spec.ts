@@ -506,6 +506,8 @@ describe('CajaChicaService.getFondoDetail — `cajas_fondeadas` (invariante 83)'
       // Regla de Mary (28-oct-2026, 0.0.113): propio 48,000 − libro 45,200.
       por_solicitar: 2800,
       efectivo_libro: 45200,
+      // Sin cambios de fondo en la bitácora (23-dic-2026, invariante 155).
+      cambio_fondo_propio: 0,
       efectivo_esperado: 43200,
       // La entrega del fondo de Jimmy sigue en el tramo pendiente: el libro
       // trae 2,000 más de lo esperado hasta la siguiente reposición.

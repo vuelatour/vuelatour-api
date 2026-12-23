@@ -21,15 +21,23 @@ import {
 import { PyservicesService } from '../pyservices/pyservices.service';
 import {
   CONCEPTO_CAJA,
+  MOTIVO_CAMBIO_MONTO,
+  MOTIVO_CIERRE,
+  MOTIVO_REAPERTURA,
+  TIPO_CAMBIO_FONDO,
   TIPO_GASTO_CAJA,
   TIPO_REPOSICION,
+  deltaCambioFondo,
   efectivoPorPagarDeCaja,
   efectivoQueCuentaEnCaja,
   efectoMovimientoCaja,
+  etiquetaAjusteDeFondo,
+  etiquetaCambioFondo,
   historialConSaldo,
   lecturaFondo,
   porReponerCaja,
   round2,
+  saldadoPorReposicion,
   saldoCaja,
   tramoDeReposicion,
   type EntradaConSaldo,
@@ -41,9 +49,12 @@ import {
   montoFondoDe,
   resumenCajaMadre,
   type ConteoMonto,
+  type EventoFondoMadre,
 } from '../../common/caja-chica-madre.util';
 import {
   armarExcelCaja,
+  fechaDmy,
+  montoTexto,
   tablaXlsxDeCaja,
   type ExtraGastoXlsx,
   type ModoExcelCaja,
@@ -73,6 +84,8 @@ import {
 } from '../expenses/por-pagar.util';
 import { ConfiguracionService } from '../configuracion/configuracion.service';
 import {
+  CambiarMontoFondoDto,
+  CerrarFondoDto,
   CreateCajaMovimientoDto,
   CreateFondoDto,
   ListFondosQuery,
@@ -80,15 +93,69 @@ import {
   MI_CAJA_HISTORIAL_MESES_ATRAS,
   MiCajaHistorialQuery,
   MonedaCaja,
+  ReabrirFondoDto,
   TipoMovimientoCaja,
   UpdateCajaMovimientoDto,
   UpdateFondoDto,
 } from './dto/caja-chica.dto';
 
+// `usuario.estado` (23-dic-2026, invariante 155): el panel avisa cuando el
+// dueño de una caja ABIERTA ya está dado de baja.
 const FONDO_COLS =
-  'id, usuario_id, moneda, activo, es_acumulada, monto_fondo, fondo_origen_id, notas, created_at, updated_at, usuario:usuario!usuario_id(nombre, email, rol)';
+  'id, usuario_id, moneda, activo, es_acumulada, monto_fondo, fondo_origen_id, notas, created_at, updated_at, usuario:usuario!usuario_id(nombre, email, rol, estado)';
+// `cambio_fondo_id`: el AJUSTE que nació de un cambio de fondo o de un cierre.
 const MOV_COLS =
-  'id, fondo_id, tipo, monto, moneda, fecha, autorizado_por, referencia, notas, registrado_por, espejo_de_id, created_at';
+  'id, fondo_id, tipo, monto, moneda, fecha, autorizado_por, referencia, notas, registrado_por, espejo_de_id, cambio_fondo_id, created_at';
+/** Bitácora del fondo (`caja_chica_fondo_cambio`, migración 20261223000001). */
+const CAMBIO_COLS =
+  'id, fondo_id, motivo, fecha, monto_anterior, monto_nuevo, fondo_origen_id, notas, created_by, created_at';
+
+/** Un renglón de la bitácora del fondo. */
+type CambioFondoRow = {
+  id: string;
+  fondo_id: string;
+  motivo: string;
+  fecha: string;
+  monto_anterior: number | string | null;
+  monto_nuevo: number | string | null;
+  fondo_origen_id: string | null;
+  notas: string | null;
+  created_by: string | null;
+  created_at: string;
+  creador?: unknown;
+};
+
+/** Código de «esta caja está cerrada» (409). */
+export const CODIGO_CAJA_CERRADA = 'CAJA_CERRADA';
+
+/** Lo que el diálogo «Cerrar caja» enseña antes de confirmar. */
+export type DatosCierreCaja = {
+  fondo_id: string;
+  usuario_id: string;
+  nombre: string | null;
+  moneda: string;
+  activo: boolean;
+  es_acumulada: boolean;
+  /** Fondo asignado (nominal); null = sin monto fijo. */
+  monto_fondo: number | null;
+  /** Saldo crudo del libro (última fila; 0 sin libro). */
+  saldo_libro: number;
+  /** Efectivo que la persona conserva según el libro (≥ 0). */
+  efectivo_en_caja: number;
+  /** Lo que la empresa le debe según el libro (≥ 0). */
+  se_le_debe: number;
+  /** Lo por reponer de su tarjeta (≥ 0). */
+  por_reponer: number;
+  /** Gastos sin reponer (desde su última reposición). */
+  gastos_pendientes: ConteoMonto;
+  /** El dueño ya está dado de baja en Usuarios. */
+  usuario_inactivo: boolean;
+  /** Caja que la fondea (recibe la devolución y recupera el fondo). */
+  caja_madre: { fondo_id: string; nombre: string | null } | null;
+  puede_cerrar: boolean;
+  codigo_bloqueo: string | null;
+  motivo_bloqueo: string | null;
+};
 
 type CajaMov = {
   tipo: string;
@@ -183,10 +250,25 @@ type EntradaLibro = EntradaHistorialCaja & {
   vuelo_folio: number | null;
   registrado_por_nombre: string | null;
   autorizado_por_nombre: string | null;
+  /**
+   * Nombre a mostrar cuando NO es el del tipo (23-dic-2026, invariante 155):
+   * el renglón «Aumento de fondo» y el AJUSTE que nació de un cambio de
+   * fondo o de un cierre. null = el nombre del tipo (`CONCEPTO_CAJA`).
+   */
+  etiqueta: string | null;
+  /** Renglón de la bitácora del fondo que lo originó (o null). */
+  cambio_fondo_id: string | null;
   /** Solo gastos y solo con la migración (invariante 93; en el libro, PAGADO). */
   por_pagar?: boolean;
   estado_pago?: EstadoPagoGasto;
 };
+
+/** «De $5,000.00 a $7,000.00» (sin monto de un lado: «sin monto fijo»). */
+function textoCambioFondo(anterior: unknown, nuevo: unknown): string {
+  const a = montoFondoDe(anterior);
+  const n = montoFondoDe(nuevo);
+  return `De ${a != null ? montoTexto(a) : 'sin monto fijo'} a ${n != null ? montoTexto(n) : 'sin monto fijo'}`;
+}
 
 /**
  * Columnas de PRESENTACIÓN de los gastos del Excel de reposición (consulta
@@ -380,10 +462,19 @@ export class CajaChicaService {
     const usuarioIds = rows.map(
       (f) => (f as { usuario_id: string }).usuario_id,
     );
-    const [movsByFondo, efectivoByUsuario] = await Promise.all([
-      this.movsByFondos(fondoIds),
-      this.efectivoByUsuarios(usuarioIds),
-    ]);
+    const soloCerradas = filters.activo === false;
+    const [movsByFondo, efectivoByUsuario, cierres, cerradas] =
+      await Promise.all([
+        this.movsByFondos(fondoIds),
+        this.efectivoByUsuarios(usuarioIds),
+        // ADITIVOS (23-dic-2026, invariante 155), best-effort: cuándo y
+        // quién cerró cada caja de la lista de CERRADAS, y cuántas cerradas
+        // hay para el interruptor «Ver cajas cerradas» de la lista normal.
+        soloCerradas ? this.cierresDeFondos(fondoIds) : Promise.resolve(null),
+        soloCerradas
+          ? Promise.resolve(null)
+          : this.contarCajasCerradas(actorRol),
+      ]);
 
     const data = rows.map((f) => {
       const fo = f as Record<string, unknown> & {
@@ -402,6 +493,7 @@ export class CajaChicaService {
           fo.es_acumulada === true,
         ),
         ultima_reposicion: this.ultimaReposicion(movsByFondo.get(fo.id) ?? []),
+        ...(cierres ? { cierre: cierres.get(fo.id) ?? null } : {}),
       };
     });
 
@@ -410,7 +502,76 @@ export class CajaChicaService {
       count: Math.max(0, (count ?? 0) - ocultos),
       limit: filters.limit,
       offset: filters.offset,
+      ...(cerradas != null ? { cerradas } : {}),
     };
+  }
+
+  /**
+   * Último CIERRE de cada caja (fecha, quién y notas), de la bitácora del
+   * fondo. BEST-EFFORT: si la lectura falla ⇒ null (warn) y la lista sale sin
+   * la llave. Una caja cerrada antes del 23-dic-2026 no tiene renglón.
+   */
+  private async cierresDeFondos(
+    fondoIds: string[],
+  ): Promise<Map<
+    string,
+    { fecha: string; por_nombre: string | null; notas: string | null }
+  > | null> {
+    const out = new Map<
+      string,
+      { fecha: string; por_nombre: string | null; notas: string | null }
+    >();
+    if (fondoIds.length === 0) return out;
+    try {
+      const { data, error } = await this.supabase.service
+        .from('caja_chica_fondo_cambio')
+        .select(`${CAMBIO_COLS}, creador:usuario!created_by(nombre)`)
+        .in('fondo_id', fondoIds)
+        .eq('motivo', MOTIVO_CIERRE);
+      if (error) throw new Error(error.message);
+      const filas = [...((data ?? []) as unknown as CambioFondoRow[])].sort(
+        (a, b) => (a.created_at < b.created_at ? -1 : 1),
+      );
+      // Orden ascendente: el último de cada caja queda en el mapa.
+      for (const c of filas) out.set(c.fondo_id, this.cierreDe(c));
+      return out;
+    } catch (err) {
+      this.logger.warn(
+        `Caja chica sin datos del cierre: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return null;
+    }
+  }
+
+  private cierreDe(c: CambioFondoRow): {
+    fecha: string;
+    por_nombre: string | null;
+    notas: string | null;
+  } {
+    return {
+      fecha: c.fecha,
+      por_nombre: nombreEmbed(c.creador),
+      notas: c.notas ?? null,
+    };
+  }
+
+  /** Cajas CERRADAS que el rol puede ver (best-effort: null si la lectura cae). */
+  private async contarCajasCerradas(actorRol?: Rol): Promise<number | null> {
+    try {
+      const { data, error } = await this.supabase.service
+        .from('caja_chica_fondo')
+        .select('id, usuario:usuario!usuario_id(rol)')
+        .eq('activo', false);
+      if (error) throw new Error(error.message);
+      return ((data ?? []) as unknown[]).filter((f) =>
+        rolVeFondo(actorRol, f as FondoConDueno),
+      ).length;
+    } catch (err) {
+      this.logger.warn(
+        `Caja chica sin conteo de cajas cerradas: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return null;
+    }
   }
 
   private async movsByFondos(
@@ -518,13 +679,17 @@ export class CajaChicaService {
      * FUERA del libro. null = sin la migración (la llave no viaja).
      */
     porPagar: { lista: GastoPorPagarCaja[]; total: number } | null;
+    /** Bitácora del fondo (cambios de monto, cierres y reaperturas). */
+    cambios: CambioFondoRow[];
   }> {
     const conPorPagar = await porPagarDisponible(this.supabase.service);
-    const [movsRes, gastosRes] = await Promise.all([
+    const [movsRes, gastosRes, cambiosRes] = await Promise.all([
       this.supabase.service
         .from('caja_chica_movimiento')
         .select(
-          `${MOV_COLS}, autorizado:usuario!autorizado_por(nombre), registrado:usuario!registrado_por(nombre)`,
+          // `cambio(motivo)`: el AJUSTE de un cambio de fondo o de un cierre
+          // dice de cuál de los dos nació (el del espejo es de OTRA caja).
+          `${MOV_COLS}, autorizado:usuario!autorizado_por(nombre), registrado:usuario!registrado_por(nombre), cambio:caja_chica_fondo_cambio!cambio_fondo_id(motivo)`,
         )
         .eq('fondo_id', fondo.id),
       this.supabase.service
@@ -537,10 +702,21 @@ export class CajaChicaService {
         )
         .eq('medio_pago', 'EFECTIVO')
         .eq('usuario_captura_id', fondo.usuario_id),
+      // BITÁCORA DEL FONDO (23-dic-2026, invariante 155): los cambios de
+      // monto entran al libro como renglones para que cada fila use el fondo
+      // que estaba vigente.
+      this.supabase.service
+        .from('caja_chica_fondo_cambio')
+        .select(`${CAMBIO_COLS}, creador:usuario!created_by(nombre)`)
+        .eq('fondo_id', fondo.id),
     ]);
     // El saldo es dinero: nunca calcularlo con datos parciales.
     if (movsRes.error) throw new Error(movsRes.error.message);
     if (gastosRes.error) throw new Error(gastosRes.error.message);
+    // Lo por reponer de cada renglón depende de la bitácora: sin ella no se
+    // afirma nada.
+    if (cambiosRes.error) throw new Error(cambiosRes.error.message);
+    const cambios = (cambiosRes.data ?? []) as unknown as CambioFondoRow[];
     const movs = (movsRes.data ?? []) as Record<string, unknown>[];
     const deLaMoneda = (
       (gastosRes.data ?? []) as unknown as Record<string, unknown>[]
@@ -570,13 +746,18 @@ export class CajaChicaService {
           referencia: string | null;
           autorizado?: unknown;
           registrado?: unknown;
+          espejo_de_id?: string | null;
+          cambio_fondo_id?: string | null;
+          cambio?: unknown;
         };
+        const efecto = efectoMovimientoCaja(mm);
+        const cambioFondoId = mm.cambio_fondo_id ?? null;
         return {
           id: mm.id,
           fecha: mm.fecha,
           origen: 'caja',
           tipo: mm.tipo,
-          monto: efectoMovimientoCaja(mm),
+          monto: efecto,
           moneda: mm.moneda,
           descripcion: mm.notas ?? mm.referencia ?? null,
           notas: mm.notas ?? null,
@@ -588,6 +769,15 @@ export class CajaChicaService {
           created_at: mm.created_at,
           registrado_por_nombre: nombreEmbed(mm.registrado),
           autorizado_por_nombre: nombreEmbed(mm.autorizado),
+          etiqueta: cambioFondoId
+            ? etiquetaAjusteDeFondo(
+                unwrapEmbed<{ motivo?: string }>(mm.cambio)?.motivo ??
+                  cambios.find((c) => c.id === cambioFondoId)?.motivo,
+                efecto,
+                mm.espejo_de_id != null,
+              )
+            : null,
+          cambio_fondo_id: cambioFondoId,
         };
       }),
       ...efectivo.map((g): EntradaLibro => {
@@ -621,6 +811,8 @@ export class CajaChicaService {
           created_at: gg.created_at ?? gg.fecha_gasto,
           registrado_por_nombre: duenoNombre,
           autorizado_por_nombre: null,
+          etiqueta: null,
+          cambio_fondo_id: null,
           // Invariante 93 (con la migración): en el libro siempre PAGADO.
           ...(conPorPagar
             ? {
@@ -630,6 +822,43 @@ export class CajaChicaService {
             : {}),
         };
       }),
+      // CAMBIOS DEL MONTO DEL FONDO: un renglón por cambio, sin efectivo
+      // (monto 0). El cierre y la reapertura no son renglones del libro.
+      ...cambios
+        .filter((c) => c.motivo === MOTIVO_CAMBIO_MONTO)
+        .map((c): EntradaLibro => {
+          const nota = (c.notas ?? '').split('\n')[0].trim();
+          return {
+            id: c.id,
+            fecha: c.fecha,
+            origen: 'fondo',
+            tipo: TIPO_CAMBIO_FONDO,
+            monto: 0,
+            moneda: fondo.moneda,
+            descripcion: [
+              textoCambioFondo(c.monto_anterior, c.monto_nuevo),
+              nota,
+            ]
+              .filter(Boolean)
+              .join(' · '),
+            notas: c.notas ?? null,
+            referencia: null,
+            categoria: null,
+            lugar: null,
+            vuelo_id: null,
+            vuelo_folio: null,
+            created_at: c.created_at,
+            registrado_por_nombre: nombreEmbed(c.creador),
+            autorizado_por_nombre: null,
+            etiqueta: etiquetaCambioFondo({
+              fondo_anterior: c.monto_anterior,
+              fondo_nuevo: c.monto_nuevo,
+            }),
+            cambio_fondo_id: c.id,
+            fondo_anterior: c.monto_anterior,
+            fondo_nuevo: c.monto_nuevo,
+          };
+        }),
     ];
 
     const historial = historialConSaldo(entradas, {
@@ -641,6 +870,7 @@ export class CajaChicaService {
       efectivo: efectivo as { monto: number | string }[],
       historial,
       porPagar,
+      cambios,
     };
   }
 
@@ -648,7 +878,7 @@ export class CajaChicaService {
   async getFondoDetail(id: string, actorRol?: Rol) {
     const fondo = (await this.findFondo(id)) as FondoRow;
     this.assertFondoVisible(fondo as unknown as FondoConDueno, actorRol);
-    const { movs, efectivo, historial, porPagar } =
+    const { movs, efectivo, historial, porPagar, cambios } =
       await this.cargarLibro(fondo);
     const ultimo = historial[historial.length - 1];
     const esAcumulada = fondo.es_acumulada === true;
@@ -659,6 +889,18 @@ export class CajaChicaService {
       this.repuestoADeEspejos(movs),
       this.cajasFondeadas(fondo.id),
     ]);
+    // Caja MADRE: lo que cambió el fondo de las cajas que fondea (cierres,
+    // reaperturas, cambios de monto) ancla su efectivo esperado. null = la
+    // lectura cayó ⇒ el resumen no afirma nada.
+    const eventosHijas =
+      cajasFondeadas && cajasFondeadas.length > 0
+        ? await this.eventosDeHijas(fondo.id)
+        : [];
+    // Caja CERRADA: cuándo y quién la cerró (último CIERRE de su bitácora).
+    const ultimoCierre = [...cambios]
+      .filter((c) => c.motivo === MOTIVO_CIERRE)
+      .sort((a, b) => (a.created_at < b.created_at ? -1 : 1))
+      .pop();
     // Ids de los ESPEJOS (entregas a las cajas que fondea), para el resumen.
     const espejos = new Set(
       movs.filter((m) => m.espejo_de_id != null).map((m) => m.id as string),
@@ -689,6 +931,20 @@ export class CajaChicaService {
           vuelo_folio: e.vuelo_folio,
           saldo: e.saldo,
           por_reponer: e.por_reponer,
+          // ADITIVOS (23-dic-2026, invariante 155): el nombre a mostrar del
+          // renglón «Aumento de fondo» y del AJUSTE que nació de un cambio
+          // de fondo o de un cierre; en el renglón del cambio, de cuánto a
+          // cuánto; en el AJUSTE, la marca (su monto no se corrige a mano).
+          ...(e.etiqueta ? { etiqueta: e.etiqueta } : {}),
+          ...(e.origen === 'fondo'
+            ? {
+                fondo_anterior: montoFondoDe(e.fondo_anterior),
+                fondo_nuevo: montoFondoDe(e.fondo_nuevo),
+              }
+            : {}),
+          ...(e.origen === 'caja' && e.cambio_fondo_id
+            ? { cambio_fondo_id: e.cambio_fondo_id }
+            : {}),
           // ADITIVO (19-oct-2026, invariante 93), solo gastos y solo con la
           // migración: en el libro un gasto siempre está PAGADO.
           ...(e.origen === 'gasto' && e.estado_pago
@@ -721,7 +977,7 @@ export class CajaChicaService {
       // afirma nada); sin hijas, la llave no viaja. Se suma de los libros
       // que ya están cargados (`resumenCajaMadre`, PURO): cero fórmulas
       // nuevas de dinero.
-      ...(cajasFondeadas === null
+      ...(cajasFondeadas === null || eventosHijas === null
         ? { resumen_madre: null }
         : cajasFondeadas.length > 0
           ? {
@@ -730,14 +986,44 @@ export class CajaChicaService {
                 historial,
                 esEspejo: (id) => espejos.has(id),
                 hijas: cajasFondeadas,
+                eventosHijas,
               }),
             }
           : {}),
+      // ADITIVO (23-dic-2026, invariante 155), solo en una caja CERRADA:
+      // cuándo y quién la cerró. null = se cerró antes de que existiera la
+      // bitácora.
+      ...((fondo as { activo?: unknown }).activo === false
+        ? { cierre: ultimoCierre ? this.cierreDe(ultimoCierre) : null }
+        : {}),
       // ADITIVO (15-oct-2026, invariante 83): cajas ACTIVAS que esta caja
       // fondea, con su por reponer. [] = no fondea ninguna; null = la lectura
       // cayó (jamás un [] falso).
       cajas_fondeadas: cajasFondeadas,
     };
+  }
+
+  /**
+   * Bitácora de las cajas que ESTA caja fondeaba cuando pasó cada evento
+   * (`fondo_origen_id` del renglón, no el vínculo de hoy). BEST-EFFORT: si la
+   * lectura falla ⇒ null (warn); nunca lanza.
+   */
+  private async eventosDeHijas(
+    fondoId: string,
+  ): Promise<EventoFondoMadre[] | null> {
+    try {
+      const { data, error } = await this.supabase.service
+        .from('caja_chica_fondo_cambio')
+        .select('motivo, fecha, created_at, monto_anterior, monto_nuevo')
+        .eq('fondo_origen_id', fondoId);
+      if (error) throw new Error(error.message);
+      return data ?? [];
+    } catch (err) {
+      this.logger.warn(
+        `Caja chica sin la bitácora de las cajas que fondea: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return null;
+    }
   }
 
   /**
@@ -984,7 +1270,11 @@ export class CajaChicaService {
     if (Object.keys(dto).length === 0) return this.findFondo(id);
     // CAJAS VINCULADAS (20-ago-2026): validar el vínculo ANTES de escribir.
     // `retroactivo` es una instrucción, no una columna — se separa del patch.
-    const { retroactivo, ...patch } = dto;
+    // EL MONTO Y EL ESTADO PASAN POR LA BITÁCORA (23-dic-2026, invariante
+    // 155): `activo` y `monto_fondo` tampoco van en el patch directo; los
+    // aplican `reabrirFondo` / `cambiarMontoFondo` / `cerrarFondo` más abajo,
+    // con sus candados y su renglón en `caja_chica_fondo_cambio`.
+    const { retroactivo, activo, monto_fondo: montoNuevo, ...patch } = dto;
     if (dto.fondo_origen_id != null) {
       await this.validarVinculo(id, dto.fondo_origen_id);
     }
@@ -1019,23 +1309,558 @@ export class CajaChicaService {
         }
       }
     }
-    const { data, error } = await this.supabase.service
-      .from('caja_chica_fondo')
-      .update({ ...patch, updated_by: userId })
-      .eq('id', id)
-      .select(FONDO_COLS)
-      .maybeSingle();
-    if (error) throw new Error(error.message);
-    if (!data) throw new NotFoundException(`Fondo ${id} not found`);
+    let data: unknown;
+    if (Object.keys(patch).length > 0) {
+      const res = await this.supabase.service
+        .from('caja_chica_fondo')
+        .update({ ...patch, updated_by: userId })
+        .eq('id', id)
+        .select(FONDO_COLS)
+        .maybeSingle();
+      if (res.error) throw new Error(res.error.message);
+      if (!res.data) throw new NotFoundException(`Fondo ${id} not found`);
+      data = res.data;
+    } else {
+      data = await this.findFondo(id);
+    }
     if (dto.fondo_origen_id != null && retroactivo === true) {
       await this.crearEspejosRetroactivos(id, dto.fondo_origen_id, userId);
     }
-    if (typeof dto.activo === 'boolean') {
-      await this.supabase.service
-        .from('usuario')
-        .update({ tiene_fondo_caja: dto.activo })
-        .eq('id', (data as { usuario_id: string }).usuario_id);
+    const estaba = (data as { activo?: unknown }).activo === true;
+    if (activo === true && !estaba) {
+      data = await this.reabrirFondo(id, {}, userId, actorRol);
     }
+    if (
+      montoNuevo !== undefined &&
+      montoFondoDe((data as FondoRow).monto_fondo) !== round2(montoNuevo)
+    ) {
+      data = await this.cambiarMontoFondo(
+        id,
+        { monto_fondo: montoNuevo },
+        userId,
+        actorRol,
+      );
+    }
+    if (activo === false && estaba) {
+      data = await this.cerrarFondo(id, {}, userId, actorRol);
+    }
+    return data;
+  }
+
+  // ===== Bitácora del fondo: cambio de monto, cierre y reapertura =====
+  //
+  // 23-dic-2026 (invariante 155). Tres acciones con nombre, cada una con su
+  // renglón en `caja_chica_fondo_cambio`:
+  //  · CAMBIO_MONTO: de cuánto a cuánto. Si se entregó (o devolvió) la
+  //    diferencia, va como un AJUSTE marcado con `cambio_fondo_id` y su
+  //    espejo en la caja madre: el aumento NO se mezcla con el reembolso de
+  //    gastos.
+  //  · CIERRE: la persona ya no maneja caja. El efectivo que conserva se
+  //    devuelve (AJUSTE marcado + espejo en la madre) o queda como saldo de
+  //    la caja cerrada; a quien se le debe, primero se le repone.
+  //  · REAPERTURA.
+  // Nada es transaccional (PostgREST): cada paso compensa lo anterior.
+
+  /** 409 `CAJA_CERRADA` si la caja está cerrada. */
+  private assertCajaAbierta(fondo: unknown): void {
+    if ((fondo as { activo?: unknown }).activo !== false) return;
+    throw new ConflictException({
+      message:
+        'Esta caja está cerrada: reábrela (Caja chica → Ver cajas cerradas) para moverla.',
+      error: CODIGO_CAJA_CERRADA,
+    });
+  }
+
+  /** La caja madre tiene que estar abierta para recibir o entregar efectivo. */
+  private async assertMadreAbierta(origenId: string): Promise<void> {
+    const madre = (await this.findFondo(origenId)) as { activo?: unknown };
+    if (madre.activo === true) return;
+    throw new ConflictException({
+      message:
+        'La caja que fondea a esta está cerrada: reábrela o quita el vínculo (Usuarios) antes de continuar.',
+      error: 'CAJA_MADRE_CERRADA',
+    });
+  }
+
+  /** Día (YYYY-MM-DD) de un cambio: hoy en Cancún si no viene; nunca futuro. */
+  private fechaDeCambio(fecha?: string): string {
+    const hoy = hoyCancun();
+    const dia = (fecha || hoy).slice(0, 10);
+    if (dia > hoy) {
+      throw new BadRequestException('La fecha no puede ser posterior a hoy.');
+    }
+    return dia;
+  }
+
+  /** Escribe un renglón de la bitácora del fondo y devuelve su id. */
+  private async registrarCambioFondo(args: {
+    fondo: FondoRow;
+    motivo: string;
+    fecha: string;
+    anterior: number | null;
+    nuevo: number | null;
+    notas?: string | null;
+    userId: string;
+  }): Promise<string> {
+    const { data, error } = await this.supabase.service
+      .from('caja_chica_fondo_cambio')
+      .insert({
+        fondo_id: args.fondo.id,
+        motivo: args.motivo,
+        fecha: args.fecha,
+        monto_anterior: args.anterior,
+        monto_nuevo: args.nuevo,
+        fondo_origen_id:
+          (args.fondo as { fondo_origen_id?: string | null }).fondo_origen_id ??
+          null,
+        notas: args.notas?.trim() || null,
+        created_by: args.userId,
+      })
+      .select('id')
+      .maybeSingle();
+    if (error || !data) {
+      throw new Error(
+        `No se pudo registrar el cambio del fondo: ${error?.message ?? 'sin respuesta'}`,
+      );
+    }
+    const fila: { id: string } = data;
+    return fila.id;
+  }
+
+  /** Compensación: retira un renglón de la bitácora (nunca lanza). */
+  private async deshacerCambioFondo(cambioId: string): Promise<void> {
+    const { error } = await this.supabase.service
+      .from('caja_chica_fondo_cambio')
+      .delete()
+      .eq('id', cambioId);
+    if (error) {
+      this.logger.error(
+        `Caja chica: no se pudo retirar el renglón ${cambioId} de la bitácora del fondo: ${error.message}`,
+      );
+    }
+  }
+
+  /** Compensación: retira un AJUSTE de fondo (su espejo se va con él). */
+  private async deshacerAjusteDeFondo(movimientoId: string): Promise<void> {
+    const { error } = await this.supabase.service
+      .from('caja_chica_movimiento')
+      .delete()
+      .eq('id', movimientoId);
+    if (error) {
+      this.logger.error(
+        `Caja chica: no se pudo retirar el ajuste ${movimientoId}: ${error.message}`,
+      );
+    }
+  }
+
+  /**
+   * El AJUSTE que mueve el efectivo de un cambio de fondo o de un cierre
+   * (`monto` con signo, visto desde ESTA caja) y su ESPEJO en la caja madre,
+   * con el signo contrario. Si el espejo no se puede escribir, el ajuste se
+   * retira: jamás efectivo movido de un solo lado.
+   */
+  private async ajusteDeFondo(args: {
+    fondo: FondoRow;
+    monto: number;
+    fecha: string;
+    cambioId: string;
+    referencia: string;
+    referenciaMadre: string;
+    notas?: string | null;
+    userId: string;
+  }): Promise<string> {
+    const { data, error } = await this.supabase.service
+      .from('caja_chica_movimiento')
+      .insert({
+        fondo_id: args.fondo.id,
+        tipo: TipoMovimientoCaja.AJUSTE,
+        monto: args.monto,
+        moneda: args.fondo.moneda,
+        fecha: args.fecha,
+        referencia: args.referencia.slice(0, 100),
+        notas: args.notas?.trim() || null,
+        cambio_fondo_id: args.cambioId,
+        registrado_por: args.userId,
+        created_by: args.userId,
+        updated_by: args.userId,
+      })
+      .select('id')
+      .maybeSingle();
+    if (error || !data) {
+      throw new Error(
+        `No se pudo registrar el ajuste: ${error?.message ?? 'sin respuesta'}`,
+      );
+    }
+    const filaMov: { id: string } = data;
+    const movimientoId = filaMov.id;
+    const origenId = (args.fondo as { fondo_origen_id?: string | null })
+      .fondo_origen_id;
+    if (origenId) {
+      const madre = (await this.findFondo(origenId)) as { moneda: string };
+      const { error: espErr } = await this.supabase.service
+        .from('caja_chica_movimiento')
+        .insert({
+          fondo_id: origenId,
+          tipo: TipoMovimientoCaja.AJUSTE,
+          monto: round2(-args.monto),
+          moneda: madre.moneda,
+          fecha: args.fecha,
+          referencia: args.referenciaMadre.slice(0, 100),
+          notas: 'Espejo automático del movimiento en la caja vinculada.',
+          espejo_de_id: movimientoId,
+          cambio_fondo_id: args.cambioId,
+          registrado_por: args.userId,
+          created_by: args.userId,
+          updated_by: args.userId,
+        });
+      if (espErr) {
+        await this.deshacerAjusteDeFondo(movimientoId);
+        throw new Error(`No se pudo registrar el espejo: ${espErr.message}`);
+      }
+    }
+    return movimientoId;
+  }
+
+  /**
+   * `POST /v1/caja-chica/fondos/:id/monto`: cambia el monto del fondo y lo
+   * deja en la bitácora. Con `entregado: true` registra además la entrega (o
+   * la devolución) de la diferencia como movimiento aparte.
+   */
+  async cambiarMontoFondo(
+    id: string,
+    dto: CambiarMontoFondoDto,
+    userId: string,
+    actorRol?: Rol,
+  ) {
+    const fondo = (await this.findFondo(id)) as FondoRow;
+    this.assertFondoVisible(fondo as unknown as FondoConDueno, actorRol);
+    this.assertCajaAbierta(fondo);
+    const anterior = montoFondoDe(fondo.monto_fondo);
+    const nuevo = round2(dto.monto_fondo);
+    const entrega = dto.entregado === true;
+    if (anterior === nuevo) {
+      if (entrega) {
+        throw new BadRequestException(
+          `El fondo ya es de ${montoTexto(nuevo)}: no hay diferencia que entregar.`,
+        );
+      }
+      return { ...fondo, cambio: null, movimiento_id: null };
+    }
+    if (entrega && (anterior == null || fondo.es_acumulada === true)) {
+      throw new BadRequestException({
+        message:
+          'La diferencia solo se registra en un fondo fijo que ya tenía monto: la primera entrega del fondo se captura como reposición.',
+        error: 'ENTREGA_NO_APLICA',
+      });
+    }
+    const fecha = this.fechaDeCambio(dto.fecha);
+    // El cambio mueve lo por reponer desde su fecha: un mes cerrado no se
+    // toca (invariante 89), y un cambio fechado ANTES de otro ya registrado
+    // dejaría la cadena «de cuánto a cuánto» sin sentido.
+    await assertMesAbierto(
+      this.supabase.service,
+      fecha.slice(0, 7),
+      'caja_chica',
+    );
+    const { data: previos, error: prevErr } = await this.supabase.service
+      .from('caja_chica_fondo_cambio')
+      .select('fecha')
+      .eq('fondo_id', id)
+      .eq('motivo', MOTIVO_CAMBIO_MONTO);
+    if (prevErr) throw new Error(prevErr.message);
+    const ultimaFecha = ((previos ?? []) as Array<{ fecha: string }>).reduce(
+      (max, c) => (c.fecha > max ? c.fecha : max),
+      '',
+    );
+    if (ultimaFecha && fecha < ultimaFecha) {
+      throw new BadRequestException(
+        'Este fondo ya tiene un cambio de monto con fecha posterior: usa esa fecha o una más reciente.',
+      );
+    }
+    const origenId = (fondo as { fondo_origen_id?: string | null })
+      .fondo_origen_id;
+    if (entrega && origenId) await this.assertMadreAbierta(origenId);
+
+    const diferencia = round2(nuevo - (anterior ?? 0));
+    const cambioId = await this.registrarCambioFondo({
+      fondo,
+      motivo: MOTIVO_CAMBIO_MONTO,
+      fecha,
+      anterior,
+      nuevo,
+      notas: dto.notas,
+      userId,
+    });
+    const { data, error } = await this.supabase.service
+      .from('caja_chica_fondo')
+      .update({ monto_fondo: nuevo, updated_by: userId })
+      .eq('id', id)
+      .select(FONDO_COLS)
+      .maybeSingle();
+    if (error || !data) {
+      await this.deshacerCambioFondo(cambioId);
+      throw new Error(error?.message ?? `Fondo ${id} not found`);
+    }
+    let movimientoId: string | null = null;
+    if (entrega) {
+      const nombre = nombreEmbed(fondo.usuario) ?? 'caja vinculada';
+      try {
+        movimientoId = await this.ajusteDeFondo({
+          fondo,
+          monto: diferencia,
+          fecha,
+          cambioId,
+          referencia:
+            diferencia > 0
+              ? `Aumento de fondo: ${textoCambioFondo(anterior, nuevo).toLowerCase()}`
+              : `Reducción de fondo: ${textoCambioFondo(anterior, nuevo).toLowerCase()}`,
+          referenciaMadre:
+            diferencia > 0
+              ? `Aumento de fondo a ${nombre}`
+              : `Reducción de fondo de ${nombre}`,
+          notas: dto.notas,
+          userId,
+        });
+      } catch (e) {
+        // Sin la entrega no hay cambio: el fondo vuelve a su monto.
+        await this.supabase.service
+          .from('caja_chica_fondo')
+          .update({ monto_fondo: anterior, updated_by: userId })
+          .eq('id', id);
+        await this.deshacerCambioFondo(cambioId);
+        throw e;
+      }
+    }
+    return {
+      ...(data as unknown as FondoRow),
+      cambio: {
+        id: cambioId,
+        fecha,
+        monto_anterior: anterior,
+        monto_nuevo: nuevo,
+        diferencia,
+      },
+      movimiento_id: movimientoId,
+    };
+  }
+
+  /**
+   * Lo que hay que saber ANTES de cerrar una caja, del MISMO libro que su
+   * tarjeta y su Excel: efectivo que conserva, lo que se le debe, gastos sin
+   * reponer, y si algo impide el cierre.
+   */
+  private async datosDeCierre(fondo: FondoRow): Promise<DatosCierreCaja> {
+    const { historial } = await this.cargarLibro(fondo);
+    const ultima = historial[historial.length - 1];
+    const saldoLibro = ultima ? round2(ultima.saldo) : 0;
+    const dueno = unwrapEmbed<{ estado?: unknown }>(fondo.usuario);
+    const nombre = nombreEmbed(fondo.usuario);
+    const origenId =
+      (fondo as { fondo_origen_id?: string | null }).fondo_origen_id ?? null;
+    const [hijasRes, madreNombre] = await Promise.all([
+      this.supabase.service
+        .from('caja_chica_fondo')
+        .select('id')
+        .eq('fondo_origen_id', fondo.id)
+        .limit(1),
+      origenId ? this.nombreDeFondo(origenId) : Promise.resolve(null),
+    ]);
+    if (hijasRes.error) throw new Error(hijasRes.error.message);
+    const activo = (fondo as { activo?: unknown }).activo !== false;
+    const seLeDebe = Math.max(0, round2(-saldoLibro));
+    let codigo: string | null = null;
+    let motivo: string | null = null;
+    if (!activo) {
+      codigo = 'CAJA_YA_CERRADA';
+      motivo = 'Esta caja ya está cerrada.';
+    } else if ((hijasRes.data ?? []).length > 0) {
+      codigo = 'CAJA_FONDEA_OTRAS';
+      motivo =
+        'Esta caja fondea otras cajas: quita esos vínculos (Usuarios) antes de cerrarla.';
+    } else if (seLeDebe > 0) {
+      codigo = 'CAJA_CON_SALDO_A_FAVOR';
+      motivo = `Según el libro, a ${nombre ?? 'esta persona'} se le deben ${montoTexto(seLeDebe)}: registra primero su reposición (así queda su Excel) y después cierra la caja. Si no se le van a pagar, registra un ajuste por ese monto.`;
+    }
+    return {
+      fondo_id: fondo.id,
+      usuario_id: fondo.usuario_id,
+      nombre,
+      moneda: fondo.moneda,
+      activo,
+      es_acumulada: fondo.es_acumulada === true,
+      monto_fondo: montoFondoDe(fondo.monto_fondo),
+      saldo_libro: saldoLibro,
+      efectivo_en_caja: Math.max(0, saldoLibro),
+      se_le_debe: seLeDebe,
+      por_reponer: ultima ? ultima.por_reponer : 0,
+      gastos_pendientes: gastosPendientesDe(historial),
+      usuario_inactivo: dueno?.estado === 'INACTIVO',
+      caja_madre: origenId ? { fondo_id: origenId, nombre: madreNombre } : null,
+      puede_cerrar: codigo === null,
+      codigo_bloqueo: codigo,
+      motivo_bloqueo: motivo,
+    };
+  }
+
+  /** `GET /v1/caja-chica/fondos/:id/cierre`: la vista previa del cierre. */
+  async previewCierre(id: string, actorRol?: Rol): Promise<DatosCierreCaja> {
+    const fondo = (await this.findFondo(id)) as FondoRow;
+    this.assertFondoVisible(fondo as unknown as FondoConDueno, actorRol);
+    return this.datosDeCierre(fondo);
+  }
+
+  /**
+   * `POST /v1/caja-chica/fondos/:id/cerrar`. Reglas:
+   *  · a quien se le debe (saldo del libro negativo) primero se le repone:
+   *    409 `CAJA_CON_SALDO_A_FAVOR`;
+   *  · si conserva efectivo, hay que DECIR si lo devolvió
+   *    (`efectivo_devuelto`): sin respuesta, 409 `CAJA_CON_EFECTIVO`. Con
+   *    `true` la devolución se registra sola (AJUSTE marcado + espejo en la
+   *    caja madre); con `false` la caja se cierra con ese saldo a la vista;
+   *  · los gastos sin reponer NO se le reponen: quedan en su libro y la caja
+   *    madre los pide a la empresa (su fondo regresa a «debe estar en mi
+   *    caja»).
+   */
+  async cerrarFondo(
+    id: string,
+    dto: CerrarFondoDto,
+    userId: string,
+    actorRol?: Rol,
+  ) {
+    const fondo = (await this.findFondo(id)) as FondoRow;
+    this.assertFondoVisible(fondo as unknown as FondoConDueno, actorRol);
+    const datos = await this.datosDeCierre(fondo);
+    if (!datos.puede_cerrar) {
+      throw new ConflictException({
+        message: datos.motivo_bloqueo,
+        error: datos.codigo_bloqueo,
+        details: datos,
+      });
+    }
+    const efectivo = datos.efectivo_en_caja;
+    if (efectivo > 0 && typeof dto.efectivo_devuelto !== 'boolean') {
+      throw new ConflictException({
+        message: `Según el libro, ${datos.nombre ?? 'esta persona'} conserva ${montoTexto(efectivo)} en efectivo: indica si ya los devolvió antes de cerrar la caja.`,
+        error: 'CAJA_CON_EFECTIVO',
+        details: datos,
+      });
+    }
+    const devuelve = efectivo > 0 && dto.efectivo_devuelto === true;
+    const fecha = this.fechaDeCambio(dto.fecha);
+    const origenId = datos.caja_madre?.fondo_id ?? null;
+    if (devuelve) {
+      await assertMesAbierto(
+        this.supabase.service,
+        fecha.slice(0, 7),
+        'caja_chica',
+      );
+      if (origenId) await this.assertMadreAbierta(origenId);
+    }
+    const cambioId = await this.registrarCambioFondo({
+      fondo,
+      motivo: MOTIVO_CIERRE,
+      fecha,
+      anterior: datos.monto_fondo,
+      nuevo: null,
+      notas: dto.notas,
+      userId,
+    });
+    let movimientoId: string | null = null;
+    let cerrado: unknown;
+    try {
+      if (devuelve) {
+        movimientoId = await this.ajusteDeFondo({
+          fondo,
+          monto: round2(-efectivo),
+          fecha,
+          cambioId,
+          referencia: 'Devolución por cierre de caja',
+          referenciaMadre: `Devolución por cierre de la caja de ${datos.nombre ?? 'caja vinculada'}`,
+          notas: dto.notas,
+          userId,
+        });
+      }
+      const { data, error } = await this.supabase.service
+        .from('caja_chica_fondo')
+        .update({ activo: false, updated_by: userId })
+        .eq('id', id)
+        .select(FONDO_COLS)
+        .maybeSingle();
+      if (error || !data) {
+        throw new Error(error?.message ?? `Fondo ${id} not found`);
+      }
+      cerrado = data;
+    } catch (e) {
+      if (movimientoId) await this.deshacerAjusteDeFondo(movimientoId);
+      await this.deshacerCambioFondo(cambioId);
+      throw e;
+    }
+    await this.supabase.service
+      .from('usuario')
+      .update({ tiene_fondo_caja: false })
+      .eq('id', fondo.usuario_id);
+    return {
+      ...(cerrado as FondoRow),
+      resumen_cierre: {
+        fecha,
+        efectivo_devuelto: devuelve ? efectivo : 0,
+        saldo_pendiente: devuelve ? 0 : datos.saldo_libro,
+        por_reponer: datos.por_reponer,
+        gastos_pendientes: datos.gastos_pendientes,
+        caja_madre: datos.caja_madre,
+      },
+      movimiento_id: movimientoId,
+    };
+  }
+
+  /** `POST /v1/caja-chica/fondos/:id/reabrir`. */
+  async reabrirFondo(
+    id: string,
+    dto: ReabrirFondoDto,
+    userId: string,
+    actorRol?: Rol,
+  ) {
+    const fondo = (await this.findFondo(id)) as FondoRow;
+    this.assertFondoVisible(fondo as unknown as FondoConDueno, actorRol);
+    if ((fondo as { activo?: unknown }).activo === true) {
+      throw new ConflictException({
+        message: 'Esta caja ya está abierta.',
+        error: 'CAJA_YA_ABIERTA',
+      });
+    }
+    const dueno = unwrapEmbed<{ estado?: unknown }>(fondo.usuario);
+    if (dueno?.estado === 'INACTIVO') {
+      throw new ConflictException({
+        message: `${nombreEmbed(fondo.usuario) ?? 'Esta persona'} está dada de baja: reactiva primero al usuario (Usuarios) para reabrir su caja.`,
+        error: 'USUARIO_DADO_DE_BAJA',
+      });
+    }
+    const origenId = (fondo as { fondo_origen_id?: string | null })
+      .fondo_origen_id;
+    if (origenId) await this.assertMadreAbierta(origenId);
+    const cambioId = await this.registrarCambioFondo({
+      fondo,
+      motivo: MOTIVO_REAPERTURA,
+      fecha: hoyCancun(),
+      anterior: null,
+      nuevo: montoFondoDe(fondo.monto_fondo),
+      notas: dto.notas,
+      userId,
+    });
+    const { data, error } = await this.supabase.service
+      .from('caja_chica_fondo')
+      .update({ activo: true, updated_by: userId })
+      .eq('id', id)
+      .select(FONDO_COLS)
+      .maybeSingle();
+    if (error || !data) {
+      await this.deshacerCambioFondo(cambioId);
+      throw new Error(error?.message ?? `Fondo ${id} not found`);
+    }
+    await this.supabase.service
+      .from('usuario')
+      .update({ tiene_fondo_caja: true })
+      .eq('id', fondo.usuario_id);
     return data;
   }
 
@@ -1049,6 +1874,8 @@ export class CajaChicaService {
   ) {
     const fondo = (await this.findFondo(fondoId)) as { moneda: MonedaCaja }; // 404 si no existe
     this.assertFondoVisible(fondo as unknown as FondoConDueno, actorRol);
+    // Una caja CERRADA no se mueve (23-dic-2026, invariante 155).
+    this.assertCajaAbierta(fondo);
 
     if (dto.monto === 0)
       throw new BadRequestException('El monto no puede ser cero.');
@@ -1262,10 +2089,12 @@ export class CajaChicaService {
       .maybeSingle();
     if (readErr) throw new Error(readErr.message);
     if (!mov) throw new NotFoundException(`Movimiento ${id} not found`);
-    await this.assertFondoIdVisible(
+    const fondoDelMov = await this.findFondo(
       (mov as { fondo_id: string }).fondo_id,
-      actorRol,
     );
+    this.assertFondoVisible(fondoDelMov as unknown as FondoConDueno, actorRol);
+    // Una caja CERRADA no se mueve (23-dic-2026, invariante 155).
+    this.assertCajaAbierta(fondoDelMov);
     // Un ESPEJO sigue a su origen: se corrige desde la reposición de la
     // caja vinculada, nunca directo (divergirían los dos lados).
     if ((mov as { espejo_de_id?: string | null }).espejo_de_id) {
@@ -1275,6 +2104,21 @@ export class CajaChicaService {
     }
     const tipo = dto.tipo ?? (mov.tipo as TipoMovimientoCaja);
     const monto = dto.monto ?? Number(mov.monto);
+    // El AJUSTE de un cambio de fondo o de un cierre vale lo que dice la
+    // bitácora: solo se le corrigen fecha y notas.
+    const deCambioDeFondo =
+      (mov as { cambio_fondo_id?: string | null }).cambio_fondo_id != null;
+    if (
+      deCambioDeFondo &&
+      (tipo !== (mov.tipo as TipoMovimientoCaja) ||
+        round2(monto) !== round2(Number(mov.monto)))
+    ) {
+      throw new ConflictException({
+        message:
+          'Este movimiento nació de un cambio de fondo o de un cierre de caja: solo se le corrigen la fecha y las notas. Si el monto está mal, elimínalo y registra el cambio de nuevo.',
+        error: 'MOVIMIENTO_DE_CAMBIO_DE_FONDO',
+      });
+    }
     // CIERRE DE MES (invariante 89): corregir monto, tipo o fecha de un
     // movimiento de un mes cerrado (o llevarlo a uno) ⇒ 409 MES_CERRADO.
     if (
@@ -1325,7 +2169,17 @@ export class CajaChicaService {
       .maybeSingle();
     if (espErr) throw new Error(espErr.message);
     if (espejo) {
-      if (tipo === TipoMovimientoCaja.REPOSICION) {
+      if (deCambioDeFondo) {
+        // Espejo de un AJUSTE de fondo: su monto es el contrario y no cambia
+        // (arriba se rechazó); solo lo sigue la fecha.
+        if (dto.fecha !== undefined) {
+          const { error: syncErr } = await this.supabase.service
+            .from('caja_chica_movimiento')
+            .update({ fecha: dto.fecha, updated_by: userId })
+            .eq('id', espejo.id as string);
+          if (syncErr) throw new Error(syncErr.message);
+        }
+      } else if (tipo === TipoMovimientoCaja.REPOSICION) {
         const { error: syncErr } = await this.supabase.service
           .from('caja_chica_movimiento')
           .update({
@@ -1350,9 +2204,7 @@ export class CajaChicaService {
       // reposición pre-vínculo que se corrige (fecha/notas — caso Mari) NO
       // genera espejo en silencio: el histórico solo se descuenta con el
       // opt-in "retroactivo" al vincular (hallazgo adversarial 20-ago).
-      const fondo = (await this.findFondo(
-        (mov as { fondo_id: string }).fondo_id,
-      )) as { fondo_origen_id?: string | null };
+      const fondo = fondoDelMov as { fondo_origen_id?: string | null };
       if (fondo.fondo_origen_id) {
         await this.insertarEspejo(
           data as { id: string; monto: number | string; fecha: string | null },
@@ -1376,10 +2228,12 @@ export class CajaChicaService {
       .maybeSingle();
     if (readErr) throw new Error(readErr.message);
     if (!mov) throw new NotFoundException(`Movimiento ${id} not found`);
-    await this.assertFondoIdVisible(
+    const fondoDelMov = await this.findFondo(
       (mov as { fondo_id: string }).fondo_id,
-      actorRol,
     );
+    this.assertFondoVisible(fondoDelMov as unknown as FondoConDueno, actorRol);
+    // Una caja CERRADA no se mueve (23-dic-2026, invariante 155).
+    this.assertCajaAbierta(fondoDelMov);
     // CIERRE DE MES (invariante 89): borrar un movimiento de un mes cerrado.
     await assertMesAbierto(
       this.supabase.service,
@@ -1684,8 +2538,15 @@ export class CajaChicaService {
       montoFondo: fo.monto_fondo ?? null,
     });
 
+    // El renglón «cambió el monto del fondo» (23-dic-2026, invariante 155)
+    // NO viaja a la app: no es efectivo y la app publicada no conoce ese
+    // origen. Su efecto sí: `por_reponer_despues` de las filas que siguen ya
+    // se calculó con el fondo nuevo.
     const enVentana = historial.filter(
-      (e) => e.fecha >= desde && (hasta === null || e.fecha <= hasta),
+      (e) =>
+        e.origen !== 'fondo' &&
+        e.fecha >= desde &&
+        (hasta === null || e.fecha <= hasta),
     );
     const recientes = [...enVentana].reverse().slice(0, limit);
 
@@ -1718,7 +2579,7 @@ export class CajaChicaService {
         created_at: e.created_at,
         monto: e.monto,
         moneda: e.moneda,
-        concepto: CONCEPTO_CAJA[e.tipo] ?? e.tipo,
+        concepto: e.etiqueta ?? CONCEPTO_CAJA[e.tipo] ?? e.tipo,
         descripcion: e.descripcion,
         nota: e.notas,
         referencia: e.referencia,
@@ -1825,9 +2686,10 @@ export class CajaChicaService {
     const origenId = (fondo as { fondo_origen_id?: string | null })
       .fondo_origen_id;
     const idsGastos = tramo.gastos.map((g) => g.id);
-    const [extras, madre, marcadosPagados] = await Promise.all([
+    const [extras, madre, avisosExtra, marcadosPagados] = await Promise.all([
       this.extrasDeGastos(idsGastos),
       origenId ? this.nombreDeFondo(origenId) : Promise.resolve(null),
+      this.avisosCambiosDeHijas(fondo.id, tramo),
       // Solo UNA reposición tiene contra qué comparar (lo pendiente, no).
       modo === 'reposicion'
         ? marcadosPagadosEnBitacora(
@@ -1837,7 +2699,13 @@ export class CajaChicaService {
           )
         : Promise.resolve(new Map<string, string>()),
     ]);
-    const monto = Number(fondo.monto_fondo ?? 0);
+    // El monto del fondo del encabezado es el VIGENTE en ese periodo (un
+    // aumento posterior no reescribe el Excel de una reposición vieja).
+    const monto = Number(
+      (tramo.fondo_vigente !== undefined
+        ? tramo.fondo_vigente
+        : fondo.monto_fondo) ?? 0,
+    );
     const { payload, filename } = armarExcelCaja({
       modo,
       fondo: {
@@ -1852,6 +2720,7 @@ export class CajaChicaService {
       hoy: hoyCancun(),
       ahora: new Date(),
       marcadosPagados,
+      avisosExtra,
     });
     // Hoja dedicada de pyservices; si ese pyservices todavía no tiene el
     // endpoint (deploy desfasado ⇒ null), el MISMO contenido en el export
@@ -1860,6 +2729,73 @@ export class CajaChicaService {
       (await this.pyservices.generateCajaChicaReposicionXlsx(payload)) ??
       (await this.pyservices.generateTablaXlsx(tablaXlsxDeCaja(payload)));
     return { buffer, filename };
+  }
+
+  /**
+   * Avisos del Excel de una caja MADRE (23-dic-2026, invariante 155): los
+   * cambios de monto de las cajas que fondea DENTRO del periodo, para que
+   * quien pide el reembolso a la empresa vea qué parte de lo entregado fue
+   * aumento de fondo y no reembolso de gastos. Solo texto: no toca ningún
+   * número. BEST-EFFORT: si la lectura falla, sin avisos (warn).
+   */
+  private async avisosCambiosDeHijas(
+    fondoId: string,
+    tramo: TramoReposicion<EntradaLibro>,
+  ): Promise<string[]> {
+    try {
+      const { data, error } = await this.supabase.service
+        .from('caja_chica_fondo_cambio')
+        .select(
+          'fecha, created_at, monto_anterior, monto_nuevo, fondo:caja_chica_fondo!fondo_id(usuario:usuario!usuario_id(nombre))',
+        )
+        .eq('fondo_origen_id', fondoId)
+        .eq('motivo', MOTIVO_CAMBIO_MONTO);
+      if (error) throw new Error(error.message);
+      const filas = (
+        (data ?? []) as unknown as Array<{
+          fecha: string;
+          created_at: string;
+          monto_anterior: number | string | null;
+          monto_nuevo: number | string | null;
+          fondo: unknown;
+        }>
+      )
+        .filter(
+          (c) =>
+            (!tramo.anterior || !saldadoPorReposicion(c, tramo.anterior)) &&
+            (!tramo.reposicion || saldadoPorReposicion(c, tramo.reposicion)),
+        )
+        .sort((a, b) =>
+          a.fecha !== b.fecha
+            ? a.fecha < b.fecha
+              ? -1
+              : 1
+            : a.created_at < b.created_at
+              ? -1
+              : 1,
+        );
+      return filas.map((c) => {
+        const dueno = nombreEmbed(
+          unwrapEmbed<{ usuario?: unknown }>(c.fondo)?.usuario,
+        );
+        const delta = deltaCambioFondo({
+          fondo_anterior: c.monto_anterior,
+          fondo_nuevo: c.monto_nuevo,
+        });
+        const que =
+          delta > 0
+            ? `aumento de fondo de ${montoTexto(delta)}`
+            : delta < 0
+              ? `reducción de fondo de ${montoTexto(-delta)}`
+              : 'cambio de fondo';
+        return `El ${fechaDmy(c.fecha)} cambió el fondo de ${dueno ?? 'una caja vinculada'}: ${textoCambioFondo(c.monto_anterior, c.monto_nuevo).toLowerCase()} (${que}). Esa parte de lo entregado a su caja no es reembolso de gastos.`;
+      });
+    } catch (err) {
+      this.logger.warn(
+        `Caja chica: Excel sin el aviso de cambios de fondo de las cajas vinculadas: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return [];
+    }
   }
 
   /** Comprobante, facturación, matrícula y quién/cuándo capturó, por id. */

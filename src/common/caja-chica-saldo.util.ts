@@ -33,6 +33,12 @@ export const TIPO_REINTEGRO = 'REINTEGRO';
 export const TIPO_AJUSTE = 'AJUSTE';
 /** Tipo sintético de un gasto en efectivo dentro del historial unificado. */
 export const TIPO_GASTO_CAJA = 'GASTO';
+/**
+ * Tipo sintético del renglón «cambió el monto del fondo» (23-dic-2026,
+ * invariante 155): NO mueve efectivo (monto 0); mueve lo POR REPONER, porque
+ * desde ahí el fondo a rellenar es otro.
+ */
+export const TIPO_CAMBIO_FONDO = 'CAMBIO_FONDO';
 
 /** Etiqueta es-MX de cada tipo del historial (misma tabla que el panel). */
 export const CONCEPTO_CAJA: Record<string, string> = {
@@ -40,7 +46,68 @@ export const CONCEPTO_CAJA: Record<string, string> = {
   [TIPO_REINTEGRO]: 'Reintegro a dirección',
   [TIPO_AJUSTE]: 'Ajuste',
   [TIPO_GASTO_CAJA]: 'Gasto en efectivo',
+  [TIPO_CAMBIO_FONDO]: 'Cambio de fondo',
 };
+
+/** Motivos de la bitácora del fondo (`caja_chica_fondo_cambio.motivo`). */
+export const MOTIVO_CAMBIO_MONTO = 'CAMBIO_MONTO';
+export const MOTIVO_CIERRE = 'CIERRE';
+export const MOTIVO_REAPERTURA = 'REAPERTURA';
+
+/** Monto nominal (> 0) de un valor crudo de la base, o null. */
+function nominalDe(v: unknown): number | null {
+  if (v == null || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? round2(n) : null;
+}
+
+/**
+ * Cuánto cambió el fondo en un renglón CAMBIO_MONTO (nuevo − anterior; un
+ * lado sin monto cuenta 0). Positivo = aumento.
+ */
+export function deltaCambioFondo(c: {
+  fondo_anterior?: unknown;
+  fondo_nuevo?: unknown;
+}): number {
+  return round2(
+    (nominalDe(c.fondo_nuevo) ?? 0) - (nominalDe(c.fondo_anterior) ?? 0),
+  );
+}
+
+/** «Aumento de fondo» / «Reducción de fondo» / «Fondo asignado» / «Fondo sin monto fijo». */
+export function etiquetaCambioFondo(c: {
+  fondo_anterior?: unknown;
+  fondo_nuevo?: unknown;
+}): string {
+  const antes = nominalDe(c.fondo_anterior);
+  const nuevo = nominalDe(c.fondo_nuevo);
+  if (antes == null && nuevo != null) return 'Fondo asignado';
+  if (antes != null && nuevo == null) return 'Fondo sin monto fijo';
+  return deltaCambioFondo(c) < 0 ? 'Reducción de fondo' : 'Aumento de fondo';
+}
+
+/**
+ * Etiqueta del AJUSTE que nació de un cambio de fondo o de un cierre
+ * (`caja_chica_movimiento.cambio_fondo_id`), según en qué caja se lee:
+ *  · en la caja que cambió: el efectivo ENTRA (aumento) o SALE (reducción,
+ *    cierre);
+ *  · en su caja madre (el espejo) es al revés: sale lo que entrega y entra
+ *    lo que le devuelven.
+ */
+export function etiquetaAjusteDeFondo(
+  motivo: string | null | undefined,
+  monto: number,
+  esEspejo: boolean,
+): string {
+  if (motivo === MOTIVO_CIERRE) return 'Devolución por cierre de caja';
+  const aumento = esEspejo ? monto < 0 : monto > 0;
+  if (aumento) {
+    return esEspejo
+      ? 'Entrega por aumento de fondo'
+      : 'Entrega del aumento de fondo';
+  }
+  return 'Devolución por reducción de fondo';
+}
 
 export function round2(n: number, decimals = 2): number {
   const f = 10 ** decimals;
@@ -140,12 +207,20 @@ export function porReponerCaja(
 export interface EntradaHistorialCaja {
   /** Fecha de pared YYYY-MM-DD (columnas `date`: día Cancún). */
   fecha: string;
-  /** 'caja' = fila de caja_chica_movimiento; 'gasto' = gasto en EFECTIVO. */
-  origen: 'caja' | 'gasto';
+  /**
+   * 'caja' = fila de caja_chica_movimiento; 'gasto' = gasto en EFECTIVO;
+   * 'fondo' = renglón de la bitácora «cambió el monto del fondo» (monto 0:
+   * no mueve efectivo, mueve lo por reponer; 23-dic-2026, invariante 155).
+   */
+  origen: 'caja' | 'gasto' | 'fondo';
   /** Con signo: gasto negativo; reposición positiva; reintegro negativo. */
   monto: number;
   /** Desempate dentro del mismo día (ISO). */
   created_at: string;
+  /** Solo `origen: 'fondo'`: el monto del fondo ANTES del cambio. */
+  fondo_anterior?: number | string | null;
+  /** Solo `origen: 'fondo'`: el monto del fondo DESPUÉS del cambio. */
+  fondo_nuevo?: number | string | null;
 }
 
 export type EntradaConSaldo<T extends EntradaHistorialCaja> = T & {
@@ -153,6 +228,11 @@ export type EntradaConSaldo<T extends EntradaHistorialCaja> = T & {
   saldo: number;
   /** Lo POR REPONER tras esta entrada (≥ 0; 0 tras una reposición completa). */
   por_reponer: number;
+  /**
+   * Monto del fondo VIGENTE en este renglón. Solo viaja cuando el libro trae
+   * algún cambio de fondo (sin bitácora, el renglón es el de siempre).
+   */
+  fondo_vigente?: number | null;
 };
 
 /**
@@ -210,21 +290,54 @@ export function saldadoPorReposicion(
  * reponer (`por_reponer`, positivo — la app lo pinta como el acumulado que
  * regresa a $0 en la reposición). El saldo SIEMPRE se calcula sobre el libro
  * completo: quien quiera una ventana de fechas recorta DESPUÉS.
+ *
+ * FONDO VIGENTE POR RENGLÓN (23-dic-2026, invariante 155). Hasta el 0.0.161
+ * TODO el historial se calculaba con el monto del fondo de HOY: subir un
+ * fondo de 5,000 a 7,000 reescribía hacia atrás lo por reponer de cada
+ * renglón y el Excel de la reposición rotulaba el aumento como «por reponer
+ * que venía de antes». Ahora los cambios de monto llegan como renglones
+ * `origen: 'fondo'` (monto 0, `fondo_anterior` → `fondo_nuevo`) y cada
+ * renglón usa el fondo que estaba vigente. Se ancla HACIA ATRÁS desde el
+ * monto de hoy (`opts.montoFondo`): del último cambio en adelante manda el de
+ * hoy —la última fila da SIEMPRE la cifra de la tarjeta— y antes de cada
+ * cambio, su `fondo_anterior`. Un libro sin renglones 'fondo' sale byte a
+ * byte como siempre.
  */
 export function historialConSaldo<T extends EntradaHistorialCaja>(
   entries: T[],
   opts: OpcionesFondoCaja,
 ): EntradaConSaldo<T>[] {
   const orden = [...entries].sort(compararEntradasCaja);
+  const hayCambios = orden.some((e) => e.origen === 'fondo');
+  // Fondo vigente de cada renglón, de la última fila a la primera.
+  const vigentes: Array<number | string | null | undefined> = [];
+  if (hayCambios) {
+    let vigente = opts.montoFondo;
+    for (let i = orden.length - 1; i >= 0; i--) {
+      vigentes[i] = vigente;
+      if (orden[i].origen === 'fondo') vigente = orden[i].fondo_anterior;
+    }
+  }
   let corrido = 0;
   let entregado = 0;
-  return orden.map((e) => {
+  return orden.map((e, i) => {
     corrido = round2(corrido + e.monto);
     if (e.origen === 'caja') entregado = round2(entregado + e.monto);
+    if (!hayCambios) {
+      return {
+        ...e,
+        saldo: corrido,
+        por_reponer: porReponerCaja(corrido, entregado, opts),
+      };
+    }
     return {
       ...e,
       saldo: corrido,
-      por_reponer: porReponerCaja(corrido, entregado, opts),
+      por_reponer: porReponerCaja(corrido, entregado, {
+        esAcumulada: opts.esAcumulada,
+        montoFondo: vigentes[i],
+      }),
+      fondo_vigente: nominalDe(vigentes[i]),
     };
   });
 }
@@ -338,6 +451,20 @@ export interface TramoReposicion<T extends EntradaTramoLike> {
   /** Fechas (YYYY-MM-DD) del primer y último GASTO del periodo. */
   periodo_desde: string | null;
   periodo_hasta: string | null;
+  /**
+   * Cambios del monto del fondo dentro del periodo (renglones `origen:
+   * 'fondo'`; 23-dic-2026, invariante 155). No son gastos ni reintegros:
+   * mueven lo por reponer sin mover efectivo.
+   */
+  cambios_fondo: EntradaConSaldo<T>[];
+  /** Σ (nuevo − anterior) de esos cambios: positivo = el fondo AUMENTÓ. */
+  total_cambio_fondo: number;
+  /**
+   * Monto del fondo vigente al cerrar el periodo (el de la reposición o, en
+   * lo pendiente, el de hoy). `undefined` = el libro no trae cambios de
+   * fondo: manda el monto de hoy del fondo.
+   */
+  fondo_vigente?: number | null;
 }
 
 /**
@@ -372,6 +499,10 @@ export function tramoDeReposicion<T extends EntradaTramoLike>(
   const reposicion = reposicionId !== null ? historial[idx] : null;
   const porReponerAntes = ultimaAntes?.por_reponer ?? 0;
   const montoRepuesto = reposicion ? round2(reposicion.monto) : null;
+  const cambiosFondo = entradas.filter((e) => e.origen === 'fondo');
+  // El fondo vigente al cierre del periodo lo trae el renglón de la
+  // reposición o, en lo pendiente, la última fila del libro.
+  const filaVigente = reposicion ?? historial[historial.length - 1] ?? null;
   return {
     reposicion,
     anterior,
@@ -391,5 +522,12 @@ export function tramoDeReposicion<T extends EntradaTramoLike>(
       montoRepuesto !== null ? round2(montoRepuesto - porReponerAntes) : null,
     periodo_desde: gastos[0]?.fecha ?? null,
     periodo_hasta: gastos[gastos.length - 1]?.fecha ?? null,
+    cambios_fondo: cambiosFondo,
+    total_cambio_fondo: round2(
+      cambiosFondo.reduce((s, e) => s + deltaCambioFondo(e), 0),
+    ),
+    ...(filaVigente && filaVigente.fondo_vigente !== undefined
+      ? { fondo_vigente: filaVigente.fondo_vigente }
+      : {}),
   };
 }

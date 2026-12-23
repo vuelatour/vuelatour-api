@@ -29,7 +29,11 @@
  * se SUMAN cifras que ya existen. PURO; spec `caja-chica-madre.util.spec.ts`.
  */
 import {
+  MOTIVO_CAMBIO_MONTO,
+  MOTIVO_CIERRE,
+  MOTIVO_REAPERTURA,
   round2,
+  saldadoPorReposicion,
   tramoDeReposicion,
   type EntradaConSaldo,
   type EntradaTramoLike,
@@ -89,7 +93,19 @@ export interface ResumenCajaMadre {
   por_solicitar: number | null;
   /** Saldo del libro hoy (última fila; 0 sin libro). */
   efectivo_libro: number;
-  /** fondo propio − salidas pendientes (null sin fondo total). */
+  /**
+   * Cuánto cambió lo que «debe estar en mi caja» desde la última reposición
+   * SIN que saliera ni entrara efectivo por eso: se cerró o reabrió una caja
+   * que fondea, o cambió un monto de fondo (ADITIVA, 23-dic-2026, invariante
+   * 155). 0 = nada cambió en el periodo.
+   */
+  cambio_fondo_propio: number;
+  /**
+   * Efectivo que debe haber hoy = (fondo propio − `cambio_fondo_propio`) −
+   * salidas pendientes: el fondo propio CON QUE ARRANCÓ el periodo menos lo
+   * que salió (null sin fondo total). Sin cambios de fondo en el periodo es
+   * el «fondo propio − salidas» de siempre.
+   */
   efectivo_esperado: number | null;
   /** efectivo según el libro − esperado (null sin fondo total). */
   diferencia: number | null;
@@ -107,6 +123,34 @@ export function montoFondoDe(v: unknown): number | null {
   return n != null && n > 0 ? round2(n) : null;
 }
 
+/**
+ * Un renglón de la bitácora de fondos (`caja_chica_fondo_cambio`) que mueve
+ * lo que «debe estar» en una caja madre.
+ */
+export interface EventoFondoMadre {
+  motivo: string;
+  fecha: string;
+  created_at: string;
+  monto_anterior: number | string | null;
+  monto_nuevo: number | string | null;
+}
+
+/**
+ * Efecto de un evento de una caja HIJA en el fondo propio de su madre
+ * (fondo propio = fondo total − Σ asignado a las hijas ACTIVAS):
+ *  · le cambian el monto ⇒ el asignado se mueve lo mismo, el propio al revés;
+ *  · se cierra ⇒ su fondo regresa al propio (+);
+ *  · se reabre ⇒ vuelve a salir del propio (−).
+ */
+export function efectoHijaEnFondoPropio(e: EventoFondoMadre): number {
+  const antes = num(e.monto_anterior) ?? 0;
+  const nuevo = num(e.monto_nuevo) ?? 0;
+  if (e.motivo === MOTIVO_CAMBIO_MONTO) return round2(antes - nuevo);
+  if (e.motivo === MOTIVO_CIERRE) return round2(antes);
+  if (e.motivo === MOTIVO_REAPERTURA) return round2(-nuevo);
+  return 0;
+}
+
 /** Gastos del tramo PENDIENTE (desde la última reposición): cuántos y cuánto. */
 export function gastosPendientesDe<T extends EntradaTramoLike>(
   historial: EntradaConSaldo<T>[],
@@ -121,6 +165,12 @@ export function resumenCajaMadre<T extends EntradaTramoLike>(args: {
   /** ¿Este movimiento de caja es un ESPEJO (entrega a una caja que fondea)? */
   esEspejo: (id: string) => boolean;
   hijas: readonly HijaResumen[];
+  /**
+   * Bitácora de las cajas que esta caja fondea (cambios de monto, cierres y
+   * reaperturas), de cualquier fecha: aquí se usan solo los posteriores a la
+   * última reposición de la madre. Omitida = sin eventos (cifras de siempre).
+   */
+  eventosHijas?: readonly EventoFondoMadre[];
 }): ResumenCajaMadre {
   const fondoTotal = montoFondoDe(args.montoFondo);
   const asignado = round2(
@@ -160,7 +210,23 @@ export function resumenCajaMadre<T extends EntradaTramoLike>(args: {
   const salidas = round2(gastos.total + entregas.total - otros);
   const ultima = args.historial[args.historial.length - 1];
   const efectivoLibro = ultima ? round2(ultima.saldo) : 0;
-  const esperado = fondoPropio != null ? round2(fondoPropio - salidas) : null;
+  // EL ESPERADO SE ANCLA AL FONDO PROPIO CON QUE ARRANCÓ EL PERIODO
+  // (23-dic-2026, invariante 155). Cerrar la caja de un piloto, reabrirla o
+  // cambiar un monto de fondo mueve el fondo propio de HOY sin que salga ni
+  // entre un peso: con «fondo propio de hoy − salidas» el cuadre brincaba
+  // por el monto del fondo («se me va a mover todo», Marie, 23-dic-2026).
+  // Lo que sí movió efectivo (la entrega de un aumento, la devolución de un
+  // cierre) ya viene en el libro como movimiento y entra en las salidas.
+  const anterior = t?.anterior ?? null;
+  const cambioHijas = (args.eventosHijas ?? [])
+    .filter((e) => !anterior || !saldadoPorReposicion(e, anterior))
+    .reduce((s, e) => s + efectoHijaEnFondoPropio(e), 0);
+  // Los cambios del monto de la PROPIA caja ya son renglones de su libro.
+  const cambioFondoPropio = round2(cambioHijas + (t?.total_cambio_fondo ?? 0));
+  const esperado =
+    fondoPropio != null
+      ? round2(fondoPropio - cambioFondoPropio - salidas)
+      : null;
   // Regla de Mary (28-oct-2026): lo que pide a la empresa es lo que falta en
   // su caja para volver a lo que debe tener — no lo que salió en el tramo.
   const porSolicitar =
@@ -179,6 +245,7 @@ export function resumenCajaMadre<T extends EntradaTramoLike>(args: {
     salidas_pendientes: salidas,
     por_solicitar: porSolicitar,
     efectivo_libro: efectivoLibro,
+    cambio_fondo_propio: cambioFondoPropio,
     efectivo_esperado: esperado,
     diferencia: esperado != null ? round2(efectivoLibro - esperado) : null,
   };

@@ -18,9 +18,12 @@ import { Roles } from '../../common/decorators/roles.decorator';
 import { Rol } from '../../common/types/auth.types';
 import type { AuthenticatedUser } from '../../common/types/auth.types';
 import {
+  CambiarMontoFondoDto,
+  CerrarFondoDto,
   CreateCajaMovimientoDto,
   CreateFondoDto,
   ListFondosQuery,
+  ReabrirFondoDto,
   UpdateCajaMovimientoDto,
   UpdateFondoDto,
 } from './dto/caja-chica.dto';
@@ -108,6 +111,63 @@ export class CajaChicaController {
       type: XLSX_MIME,
       disposition: dispositionXlsx(filename),
     });
+  }
+
+  // ===== Cierre guiado, reapertura y cambio de monto (23-dic-2026,
+  // invariante 155). Cada acción deja su renglón en la bitácora del fondo.
+  @Get('fondos/:id/cierre')
+  @Roles(...GESTION)
+  @ApiOperation({
+    summary:
+      'Vista previa del cierre de una caja: efectivo que conserva, lo que se le debe, gastos sin reponer y si algo impide cerrarla.',
+  })
+  previewCierre(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() c: AuthenticatedUser,
+  ) {
+    return this.caja.previewCierre(id, c.rol);
+  }
+
+  @Post('fondos/:id/cerrar')
+  @Roles(...GESTION)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Cierra la caja. Si conserva efectivo exige `efectivo_devuelto`; con true registra la devolución y su espejo en la caja que la fondea.',
+  })
+  cerrarFondo(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: CerrarFondoDto,
+    @CurrentUser() c: AuthenticatedUser,
+  ) {
+    return this.caja.cerrarFondo(id, dto, c.userId, c.rol);
+  }
+
+  @Post('fondos/:id/reabrir')
+  @Roles(...GESTION)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Reabre una caja cerrada.' })
+  reabrirFondo(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ReabrirFondoDto,
+    @CurrentUser() c: AuthenticatedUser,
+  ) {
+    return this.caja.reabrirFondo(id, dto, c.userId, c.rol);
+  }
+
+  @Post('fondos/:id/monto')
+  @Roles(...GESTION)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Cambia el monto del fondo (de cuánto a cuánto). Con `entregado: true` registra la diferencia como movimiento aparte.',
+  })
+  cambiarMontoFondo(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: CambiarMontoFondoDto,
+    @CurrentUser() c: AuthenticatedUser,
+  ) {
+    return this.caja.cambiarMontoFondo(id, dto, c.userId, c.rol);
   }
 
   @Patch('fondos/:id')

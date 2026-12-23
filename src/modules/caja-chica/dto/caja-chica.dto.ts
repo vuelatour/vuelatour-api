@@ -180,6 +180,82 @@ export class UpdateFondoDto {
   notas?: string;
 }
 
+const FECHA_DIA = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * POST /v1/caja-chica/fondos/:id/monto (23-dic-2026, invariante 155):
+ * cambiar el monto del fondo dejando constancia «de cuánto a cuánto».
+ * `entregado: true` registra además la entrega (o la devolución) de la
+ * diferencia como un movimiento APARTE, para que un aumento de fondo no se
+ * mezcle con el reembolso de gastos.
+ */
+export class CambiarMontoFondoDto {
+  @ApiProperty({ description: 'Monto nuevo del fondo.' })
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0.01)
+  monto_fondo!: number;
+
+  @ApiPropertyOptional({
+    description:
+      'true = ya se entregó (aumento) o ya devolvió (reducción) la diferencia: se registra como movimiento aparte, con su espejo en la caja que la fondea.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  entregado?: boolean;
+
+  @ApiPropertyOptional({
+    description: 'Día del cambio (YYYY-MM-DD, Cancún). Default: hoy.',
+  })
+  @IsOptional()
+  @Matches(FECHA_DIA, { message: 'fecha debe ser una fecha YYYY-MM-DD' })
+  fecha?: string;
+
+  @ApiPropertyOptional({ maxLength: 500 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  notas?: string;
+}
+
+/**
+ * POST /v1/caja-chica/fondos/:id/cerrar (23-dic-2026, invariante 155). Si
+ * la persona conserva efectivo, `efectivo_devuelto` es OBLIGATORIO: `true`
+ * registra la devolución (y su espejo en la caja que la fondea); `false`
+ * cierra la caja dejando ese saldo a la vista.
+ */
+export class CerrarFondoDto {
+  @ApiPropertyOptional({
+    description:
+      '¿Ya devolvió el efectivo que conserva? Obligatorio cuando el libro dice que le queda efectivo.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  efectivo_devuelto?: boolean;
+
+  @ApiPropertyOptional({
+    description: 'Día del cierre (YYYY-MM-DD, Cancún). Default: hoy.',
+  })
+  @IsOptional()
+  @Matches(FECHA_DIA, { message: 'fecha debe ser una fecha YYYY-MM-DD' })
+  fecha?: string;
+
+  @ApiPropertyOptional({ maxLength: 500 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  notas?: string;
+}
+
+/** POST /v1/caja-chica/fondos/:id/reabrir (23-dic-2026, invariante 155). */
+export class ReabrirFondoDto {
+  @ApiPropertyOptional({ maxLength: 500 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  notas?: string;
+}
+
 export class CreateCajaMovimientoDto {
   @ApiProperty({ enum: TipoMovimientoCaja })
   @IsEnum(TipoMovimientoCaja)

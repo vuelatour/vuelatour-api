@@ -79,6 +79,12 @@ export interface UsuarioRow {
   apodo?: string | null;
   created_at: string;
   updated_at: string;
+  /**
+   * Solo en la respuesta de una BAJA (`estado: 'INACTIVO'`) cuando el usuario
+   * tiene una caja chica ABIERTA (23-dic-2026, invariante 155): el panel
+   * avisa que hay que cerrarla. ADITIVO; ausente en cualquier otro caso.
+   */
+  caja_abierta?: { fondo_id: string };
 }
 
 @Injectable()
@@ -671,7 +677,35 @@ export class UsersService {
     // Rol, estado o nombre pudieron cambiar: la siguiente petición de ese
     // usuario relee su fila (invariante 144). Desactivar aplica al instante.
     olvidarUsuariosAuth();
-    return data as unknown as UsuarioRow;
+    const fila = data as unknown as UsuarioRow;
+    // BAJA con caja chica abierta (23-dic-2026, invariante 155): la baja NO
+    // cierra la caja (cerrarla pide decidir qué pasó con el efectivo); se
+    // avisa para que la oficina la cierre desde Caja chica.
+    if ((patch as { estado?: unknown }).estado === 'INACTIVO') {
+      const fondoId = await this.cajaAbiertaDe(id);
+      if (fondoId) return { ...fila, caja_abierta: { fondo_id: fondoId } };
+    }
+    return fila;
+  }
+
+  /** Id de la caja chica ABIERTA del usuario, o null. Nunca lanza. */
+  private async cajaAbiertaDe(usuarioId: string): Promise<string | null> {
+    try {
+      const { data, error } = await this.supabase.service
+        .from('caja_chica_fondo')
+        .select('id')
+        .eq('usuario_id', usuarioId)
+        .eq('activo', true)
+        .maybeSingle();
+      if (error) throw new Error(error.message);
+      const id = (data as { id?: unknown } | null)?.id;
+      return typeof id === 'string' && id ? id : null;
+    } catch (err) {
+      this.logger.warn(
+        `Usuarios: no se pudo revisar la caja chica de ${usuarioId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return null;
+    }
   }
 
   async updateSelf(

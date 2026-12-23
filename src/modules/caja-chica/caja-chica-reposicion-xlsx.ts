@@ -41,6 +41,16 @@ export interface EntradaLibroXlsx extends EntradaTramoLike {
   vuelo_folio: number | null;
   registrado_por_nombre: string | null;
   autorizado_por_nombre: string | null;
+  /** Texto ya armado del renglón (cambio de fondo: «De $5,000 a $7,000»). */
+  descripcion?: string | null;
+  /**
+   * Nombre con el que se pinta el renglón cuando no es el del tipo («Aumento
+   * de fondo», «Entrega del aumento de fondo», «Devolución por cierre de
+   * caja»). 23-dic-2026, invariante 155.
+   */
+  etiqueta?: string | null;
+  /** AJUSTE que nació de un cambio de fondo o de un cierre de caja. */
+  cambio_fondo_id?: string | null;
 }
 
 /** Datos de PRESENTACIÓN de cada gasto (consulta aparte, por id). */
@@ -182,6 +192,19 @@ export interface ArmarExcelCajaInput<T extends EntradaLibroXlsx> {
    * después, con su propio aviso. Omitido o vacío = sin ese resalte.
    */
   marcadosPagados?: ReadonlyMap<string, string>;
+  /**
+   * Avisos que arma quien llama (23-dic-2026, invariante 155): en la caja
+   * MADRE, los cambios de fondo de las cajas que fondea en el periodo («esa
+   * parte de lo entregado es aumento de fondo, no reembolso de gastos»).
+   */
+  avisosExtra?: readonly string[];
+}
+
+/** «Aumento de fondo» / «Reducción de fondo» / «Cambio de fondo» por signo. */
+function nombreCambioFondo(delta: number): string {
+  if (delta > 0) return 'Aumento de fondo';
+  if (delta < 0) return 'Reducción de fondo';
+  return 'Cambio de fondo';
 }
 
 /**
@@ -242,6 +265,27 @@ export function armarExcelCaja<T extends EntradaLibroXlsx>(
         resaltar: despues,
       };
     }
+    // CAMBIO DEL MONTO DEL FONDO (23-dic-2026, invariante 155): renglón sin
+    // dinero —ni gasto ni reintegro—; lo que cambia es lo POR REPONER.
+    if (e.origen === 'fondo') {
+      return {
+        fecha: e.fecha,
+        tipo: e.etiqueta ?? CONCEPTO_CAJA[e.tipo] ?? e.tipo,
+        categoria: '',
+        descripcion: (e.descripcion ?? '').trim(),
+        vuelo: '',
+        matricula: '',
+        gasto: null,
+        otro: null,
+        comprobante: '',
+        facturacion: '',
+        capturo: e.registrado_por_nombre ?? '',
+        capturado: fechaHoraCancun(e.created_at),
+        saldo: e.saldo,
+        por_reponer: e.por_reponer,
+        resaltar: false,
+      };
+    }
     // Movimiento de caja: la REFERENCIA primero («Fondeo a Luis Caceres»
     // del espejo de una caja vinculada) y luego la nota, sin repetir.
     const textos = [(e.referencia ?? '').trim(), primeraLinea(e.notas)].filter(
@@ -249,7 +293,7 @@ export function armarExcelCaja<T extends EntradaLibroXlsx>(
     );
     return {
       fecha: e.fecha,
-      tipo: CONCEPTO_CAJA[e.tipo] ?? e.tipo,
+      tipo: e.etiqueta ?? CONCEPTO_CAJA[e.tipo] ?? e.tipo,
       categoria: '',
       descripcion: [...new Set(textos)].join(' · '),
       vuelo: '',
@@ -274,16 +318,52 @@ export function armarExcelCaja<T extends EntradaLibroXlsx>(
   const anteriorTxt = tramo.anterior
     ? `${fechaDmy(tramo.anterior.fecha)} · ${montoTexto(tramo.anterior.monto)}`
     : null;
-  const otrosDato: CajaChicaDatoPayload[] =
-    tramo.otros.length > 0
+  // EL AUMENTO DE FONDO NO ES REEMBOLSO DE GASTOS (23-dic-2026, invariante
+  // 155): el cambio del monto y el efectivo que se entregó (o devolvió) por
+  // él van en SUS líneas, aparte de los gastos y de los demás ajustes. Las
+  // dos líneas de movimientos suman `total_otros` (la fila TOTAL no cambia).
+  const deFondo = tramo.otros.filter((e) => e.cambio_fondo_id != null);
+  const otrosComunes = tramo.otros.filter((e) => e.cambio_fondo_id == null);
+  const totalDeFondo = deFondo.reduce((s, e) => s + e.monto, 0);
+  const totalComunes = otrosComunes.reduce((s, e) => s + e.monto, 0);
+  const centavos = (n: number) => Math.round(n * 100) / 100;
+  const cambios = tramo.cambios_fondo ?? [];
+  const cambioFondoDato: CajaChicaDatoPayload[] =
+    cambios.length > 0
       ? [
           {
-            etiqueta: 'Reintegros / ajustes del periodo',
-            valor: tramo.total_otros,
-            nota: plural(tramo.otros.length, 'movimiento', 'movimientos'),
+            etiqueta: `${nombreCambioFondo(tramo.total_cambio_fondo)} en el periodo`,
+            valor: tramo.total_cambio_fondo,
+            nota: [
+              ...cambios
+                .map((c) => (c.descripcion ?? '').trim())
+                .filter(Boolean),
+              'no es reembolso de gastos',
+            ].join(' · '),
           },
         ]
       : [];
+  const otrosDato: CajaChicaDatoPayload[] = [
+    ...(deFondo.length > 0
+      ? [
+          {
+            etiqueta: 'Entregas / devoluciones por cambio de fondo o cierre',
+            valor: centavos(totalDeFondo),
+            nota: `${plural(deFondo.length, 'movimiento', 'movimientos')} · no es reembolso de gastos`,
+          },
+        ]
+      : []),
+    ...(otrosComunes.length > 0
+      ? [
+          {
+            etiqueta: 'Reintegros / ajustes del periodo',
+            valor:
+              deFondo.length > 0 ? centavos(totalComunes) : tramo.total_otros,
+            nota: plural(otrosComunes.length, 'movimiento', 'movimientos'),
+          },
+        ]
+      : []),
+  ];
   // LO QUE VENÍA DE ANTES (revisión 24-sep-2026, con libros REALES de prod):
   // sin estas dos líneas el Excel no cuadraba a la vista. Mary Cruz: «Σ
   // gastos pendientes $2,738.99» pero «POR REPONER HOY $29,812.92» — la
@@ -358,6 +438,7 @@ export function armarExcelCaja<T extends EntradaLibroXlsx>(
       },
       ...veniaDeAntes,
       { etiqueta: 'Σ gastos del periodo', valor: tramo.total_gastos },
+      ...cambioFondoDato,
       ...otrosDato,
       {
         etiqueta: 'Por reponer antes de esta reposición',
@@ -404,6 +485,7 @@ export function armarExcelCaja<T extends EntradaLibroXlsx>(
               `${plural(pagadosDespues, 'gasto se marcó pagado', 'gastos se marcaron pagados')} DESPUÉS de registrar esta reposición (resaltados en naranja): no estaban en la cuenta cuando se repuso.`,
             ]
           : []),
+        ...(input.avisosExtra ?? []),
       ],
       sin_filas: 'Sin gastos entre la reposición anterior y esta.',
     };
@@ -437,6 +519,7 @@ export function armarExcelCaja<T extends EntradaLibroXlsx>(
         },
         ...veniaDeAntes,
         { etiqueta: 'Σ gastos pendientes', valor: tramo.total_gastos },
+        ...cambioFondoDato,
         ...otrosDato,
         { etiqueta: 'Saldo del libro hoy', valor: tramo.saldo_antes },
         {
@@ -445,7 +528,7 @@ export function armarExcelCaja<T extends EntradaLibroXlsx>(
           destacado: true,
         },
       ],
-      avisos: [],
+      avisos: [...(input.avisosExtra ?? [])],
       sin_filas: 'Sin gastos pendientes desde la última reposición.',
     };
   }

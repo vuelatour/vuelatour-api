@@ -230,6 +230,7 @@ describe('resumenCajaMadre — casos de borde', () => {
       salidas_pendientes: 0,
       por_solicitar: 1000, // todo el fondo propio falta en la caja
       efectivo_libro: 0,
+      cambio_fondo_propio: 0,
       efectivo_esperado: 1000,
       diferencia: -1000, // el fondo nunca se entregó: el libro trae 1,000 menos
     });
