@@ -169,6 +169,12 @@ function armar(
     sinPorPagar?: boolean;
     /** Gastos propios (en vez de la lista base). */
     gastos?: Fila[];
+    /** Movimientos propios (en vez de la lista base). */
+    movimientos?: Fila[];
+    /** Cajas que este fondo fondea (`fondo_origen_id` = este fondo). */
+    hijas?: Fila[];
+    /** La lectura de las cajas que fondea falla. */
+    hijasFalla?: boolean;
   } = {},
 ) {
   const dedicados: CajaChicaReposicionPayload[] = [];
@@ -196,6 +202,16 @@ function armar(
     };
     q.eq = (c: string, v: unknown) => {
       filtros[c] = v;
+      if (
+        opts.hijasFalla &&
+        tabla === 'caja_chica_fondo' &&
+        c === 'fondo_origen_id'
+      ) {
+        error = {
+          code: '57014',
+          message: 'canceling statement due to timeout',
+        };
+      }
       return q;
     };
     q.in = (_c: string, arr: unknown[]) => {
@@ -206,6 +222,7 @@ function armar(
     q.limit = () => q;
     const filas = (): Fila[] => {
       if (tabla === 'caja_chica_fondo') {
+        if (filtros.fondo_origen_id !== undefined) return opts.hijas ?? [];
         const f = opts.fondo ?? fondoRow();
         if (filtros.id === MADRE) {
           return [{ id: MADRE, usuario: { nombre: 'Mary Cruz' } }];
@@ -213,8 +230,9 @@ function armar(
         return filtros.id === f.id ? [f] : [];
       }
       if (tabla === 'caja_chica_movimiento') {
-        if (filtros.id) return movimientos.filter((m) => m.id === filtros.id);
-        return movimientos.filter((m) => m.fondo_id === filtros.fondo_id);
+        const movs = opts.movimientos ?? movimientos;
+        if (filtros.id) return movs.filter((m) => m.id === filtros.id);
+        return movs.filter((m) => m.fondo_id === filtros.fondo_id);
       }
       if (tabla === 'gasto') {
         if (inIds) return extras.filter((x) => inIds!.includes(x.id));
@@ -584,6 +602,105 @@ describe('GET fondos/:id/por-reponer.xlsx — lo PENDIENTE hoy', () => {
     ]);
     expect(dato(r2, 'Por reponer después')).toBe(0);
     expect(r2.avisos).toEqual([]);
+  });
+});
+
+describe('por-reponer.xlsx tras una reposición PARCIAL (28-dic-2026, invariante 156)', () => {
+  // Fondo fijo de $4,000: entrega completa, $4,444 de gastos y una
+  // reposición de solo $444 (el caso real del piloto dado de baja).
+  const repo = (id: string, fecha: string, monto: number): Fila => ({
+    id,
+    fondo_id: FONDO,
+    tipo: 'REPOSICION',
+    monto,
+    moneda: 'MXN',
+    fecha,
+    referencia: null,
+    notas: null,
+    espejo_de_id: null,
+    created_at: `${fecha}T15:00:00+00:00`,
+    autorizado: null,
+    registrado: { nombre: 'Mari' },
+  });
+  const caso = (extra: { hijas?: Fila[]; hijasFalla?: boolean } = {}) =>
+    armar({
+      fondo: fondoRow({ es_acumulada: false, monto_fondo: 4000 }),
+      movimientos: [
+        repo('ini', '2026-09-01', 4000),
+        repo('rp', '2026-09-12', 444),
+      ],
+      gastos: [
+        gasto('ga', '2026-09-05', 3000),
+        gasto('gb', '2026-09-08', 1444),
+      ],
+      ...extra,
+    });
+
+  it('lista los gastos desde la última reposición completa y la parcial como renglón', async () => {
+    const { svc, dedicados } = caso();
+    await svc.porReponerXlsx(FONDO);
+    const p = dedicados[0];
+    expect(p.filas.map((f) => [f.fecha, f.tipo])).toEqual([
+      ['2026-09-05', 'Gasto en efectivo'],
+      ['2026-09-08', 'Gasto en efectivo'],
+      ['2026-09-12', 'Reposición parcial'],
+    ]);
+    expect(dato(p, 'Última reposición')).toBe(
+      '12/09/2026 · $444.00 (parcial: quedaron $4,000.00 por reponer)',
+    );
+    expect(dato(p, 'Última reposición que dejó la caja completa')).toBe(
+      '01/09/2026 · $4,000.00',
+    );
+    expect(p.totales.map((d) => [d.etiqueta, d.valor])).toEqual([
+      ['Gastos del periodo', '2 gastos'],
+      ['Saldo del libro al abrir el periodo', 4000],
+      ['Por reponer que venía de antes', 0],
+      ['Σ gastos del periodo', 4444],
+      ['Reposiciones parciales del periodo', 444],
+      ['Saldo del libro hoy', 0],
+      ['POR REPONER HOY', 4000],
+    ]);
+    expect(p.avisos).toHaveLength(1);
+  });
+
+  it('los datos de presentación se piden para los gastos del periodo AMPLIADO', async () => {
+    const { svc, consultas } = caso();
+    await svc.porReponerXlsx(FONDO);
+    expect(
+      consultas.filter(
+        (c) => c.tabla === 'gasto' && c.select.includes('estatus_comprobante'),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('una caja que FONDEA otras conserva el periodo de siempre (su libro nunca queda «completo»)', async () => {
+    const { svc, dedicados } = caso({ hijas: [{ id: 'f-hija' }] });
+    await svc.porReponerXlsx(FONDO);
+    const p = dedicados[0];
+    expect(p.filas).toEqual([]);
+    expect(dato(p, 'Última reposición')).toBe('12/09/2026 · $444.00');
+    expect(dato(p, 'Gastos pendientes')).toBe('0 gastos');
+    expect(dato(p, 'Por reponer que venía de antes')).toBe(4000);
+    expect(dato(p, 'POR REPONER HOY')).toBe(4000);
+    expect(p.avisos).toEqual([]);
+  });
+
+  it('si no se puede leer si fondea otras, el Excel sale con el periodo de siempre (nunca ampliado a ciegas)', async () => {
+    const { svc, dedicados } = caso({ hijasFalla: true });
+    await svc.porReponerXlsx(FONDO);
+    expect(dedicados[0].filas).toEqual([]);
+    expect(dato(dedicados[0], 'POR REPONER HOY')).toBe(4000);
+  });
+
+  it('el Excel de la reposición parcial (por id) no cambia', async () => {
+    const { svc, dedicados } = caso();
+    await svc.reposicionXlsx('rp');
+    const p = dedicados[0];
+    expect(p.filas.map((f) => f.tipo)).toEqual([
+      'Gasto en efectivo',
+      'Gasto en efectivo',
+    ]);
+    expect(dato(p, 'Diferencia (repuesto − por reponer)')).toBe(-4000);
   });
 });
 

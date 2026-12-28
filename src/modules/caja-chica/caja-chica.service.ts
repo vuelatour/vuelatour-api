@@ -40,6 +40,7 @@ import {
   saldadoPorReposicion,
   saldoCaja,
   tramoDeReposicion,
+  tramoPendiente,
   type EntradaConSaldo,
   type EntradaHistorialCaja,
   type TramoReposicion,
@@ -2661,6 +2662,13 @@ export class CajaChicaService {
    * `GET /v1/caja-chica/fondos/:id/por-reponer.xlsx`: el MISMO formato para
    * lo PENDIENTE hoy (desde la última reposición hasta el final del libro)
    * — para descargarlo ANTES de registrar la reposición.
+   *
+   * REPOSICIÓN PARCIAL (28-dic-2026, invariante 156): si la última
+   * reposición no dejó la caja completa, el periodo abre en la última que
+   * sí (`tramoPendiente`), para que el Excel liste EN QUÉ se gastó lo que
+   * sigue por reponer. Una caja que FONDEA otras conserva el tramo de
+   * siempre: lo por reponer de su libro incluye lo asignado a sus
+   * colaboradores y ninguna reposición la deja «completa».
    */
   async porReponerXlsx(
     fondoId: string,
@@ -2668,9 +2676,34 @@ export class CajaChicaService {
   ): Promise<{ buffer: Buffer; filename: string }> {
     const fondo = (await this.findFondo(fondoId)) as FondoRow;
     this.assertFondoVisible(fondo as unknown as FondoConDueno, actorRol);
-    const { historial } = await this.cargarLibro(fondo);
-    const tramo = tramoDeReposicion(historial, null)!;
+    const [{ historial }, fondea] = await Promise.all([
+      this.cargarLibro(fondo),
+      this.fondeaOtrasCajas(fondo.id),
+    ]);
+    const tramo = fondea
+      ? tramoDeReposicion(historial, null)!
+      : tramoPendiente(historial);
     return this.excelDeTramo('pendiente', fondo, tramo);
+  }
+
+  /**
+   * ¿Esta caja fondea (o fondeó) otras? Cuenta también las cerradas: sus
+   * entregas siguen en el libro. Si la lectura falla responde `true` (warn):
+   * el Excel sale con el periodo de siempre, nunca con uno ampliado a ciegas.
+   */
+  private async fondeaOtrasCajas(fondoId: string): Promise<boolean> {
+    const { data, error } = await this.supabase.service
+      .from('caja_chica_fondo')
+      .select('id')
+      .eq('fondo_origen_id', fondoId)
+      .limit(1);
+    if (error) {
+      this.logger.warn(
+        `Caja chica: no se pudo leer si la caja ${fondoId} fondea otras; el Excel «Por reponer» sale con el periodo de siempre: ${error.message}`,
+      );
+      return true;
+    }
+    return ((data ?? []) as unknown[]).length > 0;
   }
 
   private async excelDeTramo(

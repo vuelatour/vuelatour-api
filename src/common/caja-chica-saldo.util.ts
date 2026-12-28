@@ -465,6 +465,15 @@ export interface TramoReposicion<T extends EntradaTramoLike> {
    * fondo: manda el monto de hoy del fondo.
    */
   fondo_vigente?: number | null;
+  /**
+   * SOLO en lo pendiente AMPLIADO (`tramoPendiente`, 28-dic-2026, invariante
+   * 156): las reposiciones PARCIALES que caen dentro del periodo, en el orden
+   * del libro (la última es la última reposición del fondo). Ausente = tramo
+   * normal: el periodo abre en la última reposición, como siempre.
+   */
+  reposiciones_parciales?: EntradaConSaldo<T>[];
+  /** Σ de esas reposiciones parciales (POSITIVO). Ausente = tramo normal. */
+  total_reposiciones_parciales?: number;
 }
 
 /**
@@ -529,5 +538,111 @@ export function tramoDeReposicion<T extends EntradaTramoLike>(
     ...(filaVigente && filaVigente.fondo_vigente !== undefined
       ? { fondo_vigente: filaVigente.fondo_vigente }
       : {}),
+  };
+}
+
+// ============ Lo PENDIENTE tras una reposición PARCIAL (28-dic-2026) ============
+//
+// Caso real (caja de un piloto dado de baja, fondo de $4,000): tras la
+// reposición del 25-nov la caja quedó completa; gastó $4,444 en 14 gastos y
+// el 16-dic se le repusieron solo $444 («reembolso negativo»). Lo por reponer
+// quedó en $4,000, pero el Excel «Por reponer» abría el periodo en la ÚLTIMA
+// reposición: «0 gastos · Por reponer que venía de antes $4,000.00», sin
+// decir en qué se gastaron. Palabras de la oficina: «me dice que hay que
+// reponerme esos 4000 pero no me arroja los gastos en que gastó esos 4000 …
+// me preguntan».
+//
+// Una reposición parcial NO cierra el periodo: lo que quedó pendiente son
+// gastos de ANTES de ella. Cuando la última reposición dejó la caja
+// incompleta (y nada después la completó), lo pendiente abre en la última
+// reposición que SÍ la dejó completa, y las parciales viajan como renglones
+// del periodo (ya entregadas: restan de lo por reponer).
+
+/**
+ * Tolerancia de «la caja quedó completa» tras una reposición, en la moneda
+ * del fondo: la misma de $1 de los demás candados de dinero (una reposición
+ * redondeada a pesos no es parcial).
+ */
+export const TOLERANCIA_CAJA_COMPLETA = 1;
+
+/**
+ * Lo PENDIENTE hoy, para el Excel «Por reponer». Devuelve EXACTAMENTE
+ * `tramoDeReposicion(historial, null)` (el mismo objeto, sin llaves nuevas)
+ * salvo en UN caso: la última reposición dejó más de
+ * `TOLERANCIA_CAJA_COMPLETA` por reponer, ningún renglón posterior la
+ * completó y existe una reposición ANTERIOR que sí dejó la caja completa.
+ * Ahí el periodo se AMPLÍA hasta esa reposición completa:
+ *  - `anterior` = la reposición completa (de ella salen `saldo_inicio` y
+ *    `por_reponer_inicio`);
+ *  - `entradas` = todo lo que hay después de ella, parciales incluidas;
+ *  - `otros` sigue siendo «movimientos de caja que NO son reposición»;
+ *  - `reposiciones_parciales` + `total_reposiciones_parciales` (aditivos).
+ * Los saldos se LEEN del historial, igual que en `tramoDeReposicion`.
+ *
+ * El corte es SIEMPRE una REPOSICIÓN completa, nunca el inicio del libro ni
+ * un ajuste: la primera entrega de un fondo no es un reembolso de gastos, y
+ * así el texto «Tras la reposición del …» sigue diciendo la verdad. Sin
+ * ninguna reposición completa, el tramo de siempre.
+ *
+ * NO es para una caja que FONDEA otras: lo por reponer de su libro incluye lo
+ * asignado a sus colaboradores y ninguna reposición la deja «completa» (quien
+ * llama decide; `resumenCajaMadre` usa el tramo normal).
+ */
+export function tramoPendiente<T extends EntradaTramoLike>(
+  historial: EntradaConSaldo<T>[],
+): TramoReposicion<T> {
+  const base = tramoDeReposicion(historial, null)!;
+  const esReposicion = (e: EntradaConSaldo<T>) =>
+    e.origen === 'caja' && e.tipo === TIPO_REPOSICION;
+  const completa = (e: EntradaConSaldo<T>) =>
+    e.por_reponer <= TOLERANCIA_CAJA_COMPLETA;
+  let ultima = -1;
+  for (let i = historial.length - 1; i >= 0; i--) {
+    if (esReposicion(historial[i])) {
+      ultima = i;
+      break;
+    }
+  }
+  if (ultima < 0) return base;
+  // ¿Quedó completa la caja con la última reposición, o con algo posterior
+  // (la entrega de un aumento de fondo, un ajuste)? Entonces no hay arrastre.
+  for (let i = ultima; i < historial.length; i++) {
+    if (completa(historial[i])) return base;
+  }
+  let corte = -1;
+  for (let i = ultima - 1; i >= 0; i--) {
+    if (esReposicion(historial[i]) && completa(historial[i])) {
+      corte = i;
+      break;
+    }
+  }
+  if (corte < 0) return base;
+
+  const anterior = historial[corte];
+  const entradas = historial.slice(corte + 1);
+  const gastos = entradas.filter((e) => e.origen === 'gasto');
+  const parciales = entradas.filter(esReposicion);
+  const otros = entradas.filter((e) => e.origen === 'caja' && !esReposicion(e));
+  const cambiosFondo = entradas.filter((e) => e.origen === 'fondo');
+  return {
+    ...base,
+    anterior,
+    entradas,
+    gastos,
+    otros,
+    total_gastos: round2(gastos.reduce((s, e) => s - e.monto, 0)),
+    total_otros: round2(otros.reduce((s, e) => s + e.monto, 0)),
+    saldo_inicio: anterior.saldo,
+    por_reponer_inicio: anterior.por_reponer,
+    periodo_desde: gastos[0]?.fecha ?? null,
+    periodo_hasta: gastos[gastos.length - 1]?.fecha ?? null,
+    cambios_fondo: cambiosFondo,
+    total_cambio_fondo: round2(
+      cambiosFondo.reduce((s, e) => s + deltaCambioFondo(e), 0),
+    ),
+    reposiciones_parciales: parciales,
+    total_reposiciones_parciales: round2(
+      parciales.reduce((s, e) => s + e.monto, 0),
+    ),
   };
 }

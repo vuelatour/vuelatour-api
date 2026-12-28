@@ -14976,6 +14976,72 @@ PartialType(CreateEscalaDto)`), así que son operación tanto como el
        lecturas), `caja-chica-reposicion-xlsx.cambio-fondo.spec.ts` y
        `users.service.caja-abierta.spec.ts`.
 
+156. **CAJA CHICA: EL EXCEL «POR REPONER» TRAS UNA REPOSICIÓN PARCIAL DICE
+     EN QUÉ SE GASTÓ (28-dic-2026, API 0.0.163, SIN migración; pyservices y
+     panel NO cambian).** Pedido de la oficina con la caja del piloto
+     dado de baja: «en el excel me dice que hay que reponerme esos 4000 pero
+     no me arroja los gastos en que gastó esos 4000 … me preguntan». Libro
+     REAL (fondo fijo de $4,000): tras la reposición del 25-nov la caja quedó
+     completa; 14 gastos por $4,444.00 (30-nov a 15-dic) y el 16-dic una
+     reposición de solo $444.00 («reembolso negativo»). Por reponer $4,000,
+     pero lo pendiente abría el periodo en la ÚLTIMA reposición: «0 gastos ·
+     Por reponer que venía de antes $4,000.00».
+     - **Regla (fuente única, PURA: `caja-chica-saldo.util.ts#tramoPendiente`)**:
+       una reposición parcial NO cierra el periodo. Si la última reposición
+       dejó más de `TOLERANCIA_CAJA_COMPLETA` ($1.00) por reponer, ningún
+       renglón POSTERIOR la completó (otra reposición, la entrega de un
+       aumento de fondo, un ajuste, una reducción del fondo) y existe una
+       reposición ANTERIOR que sí dejó la caja completa, lo pendiente abre en
+       ESA: `anterior` = la completa, `entradas` = todo lo posterior, `otros`
+       sigue siendo «movimientos que no son reposición» y las parciales viajan
+       en los ADITIVOS `reposiciones_parciales` /
+       `total_reposiciones_parciales`. En cualquier otro caso devuelve
+       EXACTAMENTE `tramoDeReposicion(historial, null)` (sin llaves nuevas).
+       Los saldos y lo por reponer se LEEN del historial; nada se recalcula.
+     - **El corte es SIEMPRE una REPOSICIÓN completa**, nunca el inicio del
+       libro ni un ajuste: la primera entrega de un fondo no es reembolso de
+       gastos, y «Tras la reposición del …» sigue diciendo la verdad. Sin
+       ninguna reposición completa ⇒ el tramo de siempre.
+     - **Solo `porReponerXlsx` lo usa.** `tramoDeReposicion` NO cambió: el
+       Excel de UNA reposición (que ya listaba esos 14 gastos con
+       «Diferencia −$4,000.00 · Quedó pendiente»), `gastosPendientesDe`
+       (tarjetas «Gastos pendientes» de los colaboradores y la vista previa /
+       toast de «Cerrar caja») y `resumenCajaMadre` siguen con el tramo
+       normal. **Una caja que FONDEA otras (o fondeó: cuentan las cerradas)
+       conserva el tramo de siempre** (`fondeaOtrasCajas`, UNA lectura con
+       `limit 1`): lo por reponer de su libro incluye lo asignado a sus
+       colaboradores y ninguna reposición la deja «completa» — ampliarla
+       listaría gastos de meses. Si esa lectura falla ⇒ tramo de siempre
+       (warn), nunca ampliado a ciegas.
+     - **Excel** (`armarExcelCaja`, modo pendiente con parciales; pyservices
+       pinta el payload tal cual): cada parcial es un renglón «Reposición
+       parcial» (`TIPO_REPOSICION_PARCIAL`) con su monto en la columna
+       «Reintegro / ajuste (±)», cuyo TOTAL = `total_otros` + parciales;
+       encabezado «Última reposición: 16/12/2026 · $444.00 (parcial: quedaron
+       $4,000.00 por reponer)» + «Última reposición que dejó la caja
+       completa: 25/11/2026 · $1,250.00»; totales «Gastos del periodo» /
+       «Σ gastos del periodo» (ya no «pendientes»: parte está repuesta) y la
+       línea «Reposiciones parciales del periodo»; un aviso explica por qué
+       se listan gastos anteriores a la última reposición. Sin parciales el
+       payload sale byte a byte como siempre, y en modo `reposicion` las
+       llaves se ignoran.
+     - **Decisiones tomadas sin el cliente, por confirmar**: la tolerancia de
+       $1; que el corte sea solo una reposición completa; que las tarjetas y
+       «Cerrar caja» NO cambien (siguen diciendo «0 gastos» tras una parcial:
+       ahí el texto es «sin reponer» y los del periodo ampliado ya están
+       repuestos en parte).
+     - Efecto colateral conocido: un gasto con fecha vieja capturado DESPUÉS
+       de una reposición la deja corta (caso real: $50 del 14-sep capturados
+       el 30-sep); mientras la siguiente reposición no lo cubra, «Por
+       reponer» lista desde la completa anterior y lo explica.
+     - Specs: `common/caja-chica-tramo-pendiente.util.spec.ts` (el libro REAL
+       completo de esa caja: el caso, cuándo no cambia nada, tolerancia,
+       libro de otra caja con el aumento de fondo en los dos órdenes, dos
+       parciales, caja acumulada), `caja-chica-reposicion-xlsx.parcial.spec.ts`
+       (textos, totales, respaldo genérico, payload idéntico sin parciales) y
+       `caja-chica.reposicion-xlsx.spec.ts` (servicio: caja que fondea otras
+       y lectura fallida ⇒ periodo de siempre).
+
 ## Convenciones NestJS
 
 - **Orden de rutas**: las rutas literales (`taco-live`, `descansos`,
@@ -15717,6 +15783,13 @@ mantenimientos, errores, huerfanos_borrados, desde, hasta, nota}`; nunca
   `lib/admin/facturas-emitidas.ts` (lectura, formulario y aviso ámbar).
 
 ## Migraciones y despliegue
+
+- **DESPLIEGUE DEL 0.0.163 (28-dic-2026; invariante 156, «Por reponer» tras
+  una reposición parcial).** Sin migración; pyservices y panel no cambian.
+  `GET /v1/version` = 0.0.163. Lo único que cambia al desplegar: el Excel
+  «Por reponer» de una caja cuya última reposición fue parcial (y que no
+  fondea otras) lista los gastos desde la última reposición completa. Ningún
+  saldo, tarjeta ni «Para solicitar» se mueve.
 
 - **DESPLIEGUE DEL 0.0.162 (23-dic-2026; invariante 155, cerrar caja
   guiado y aumento de fondo aparte).** Migración

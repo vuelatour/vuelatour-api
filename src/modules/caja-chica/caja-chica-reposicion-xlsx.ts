@@ -200,6 +200,12 @@ export interface ArmarExcelCajaInput<T extends EntradaLibroXlsx> {
   avisosExtra?: readonly string[];
 }
 
+/**
+ * Nombre del renglón de una reposición que NO dejó la caja completa, dentro
+ * del Excel «Por reponer» ampliado (28-dic-2026, invariante 156).
+ */
+export const TIPO_REPOSICION_PARCIAL = 'Reposición parcial';
+
 /** «Aumento de fondo» / «Reducción de fondo» / «Cambio de fondo» por signo. */
 function nombreCambioFondo(delta: number): string {
   if (delta > 0) return 'Aumento de fondo';
@@ -223,6 +229,12 @@ export function armarExcelCaja<T extends EntradaLibroXlsx>(
   const creadaRepo = repo ? Date.parse(repo.created_at) : NaN;
   let capturadosDespues = 0;
   let pagadosDespues = 0;
+  // LO PENDIENTE AMPLIADO (28-dic-2026, invariante 156): solo en modo
+  // pendiente y solo si `tramoPendiente` amplió el periodo. Sin parciales,
+  // todo lo de abajo sale byte a byte como siempre.
+  const parciales =
+    modo === 'pendiente' ? (tramo.reposiciones_parciales ?? []) : [];
+  const idsParciales = new Set(parciales.map((p) => p.id));
 
   const filas: CajaChicaFilaPayload[] = tramo.entradas.map((e) => {
     if (e.origen === 'gasto') {
@@ -293,7 +305,9 @@ export function armarExcelCaja<T extends EntradaLibroXlsx>(
     );
     return {
       fecha: e.fecha,
-      tipo: e.etiqueta ?? CONCEPTO_CAJA[e.tipo] ?? e.tipo,
+      tipo: idsParciales.has(e.id)
+        ? TIPO_REPOSICION_PARCIAL
+        : (e.etiqueta ?? CONCEPTO_CAJA[e.tipo] ?? e.tipo),
       categoria: '',
       descripcion: [...new Set(textos)].join(' · '),
       vuelo: '',
@@ -488,6 +502,73 @@ export function armarExcelCaja<T extends EntradaLibroXlsx>(
         ...(input.avisosExtra ?? []),
       ],
       sin_filas: 'Sin gastos entre la reposición anterior y esta.',
+    };
+  } else if (parciales.length > 0 && tramo.anterior) {
+    // LA ÚLTIMA REPOSICIÓN FUE PARCIAL (28-dic-2026, invariante 156): el
+    // periodo abre en la última reposición que dejó la caja completa, para
+    // que el Excel diga EN QUÉ se gastó lo que sigue por reponer. Las
+    // parciales van como renglones y como línea propia de los totales. Todo
+    // se LEE del tramo (`tramoPendiente`): aquí solo se redacta.
+    const ultima = parciales[parciales.length - 1];
+    const totalParciales = tramo.total_reposiciones_parciales ?? 0;
+    const completaTxt = `${fechaDmy(tramo.anterior.fecha)} · ${montoTexto(tramo.anterior.monto)}`;
+    const cuantas = plural(parciales.length, 'reposición', 'reposiciones');
+    encabezado.push(
+      { etiqueta: 'Corte al', valor: fechaDmy(hoy) },
+      {
+        etiqueta: 'Última reposición',
+        valor: `${fechaDmy(ultima.fecha)} · ${montoTexto(ultima.monto)} (parcial: quedaron ${montoTexto(ultima.por_reponer)} por reponer)`,
+      },
+      {
+        etiqueta: 'Última reposición que dejó la caja completa',
+        valor: completaTxt,
+      },
+      {
+        etiqueta: 'Periodo pendiente',
+        valor:
+          periodo ?? 'Sin gastos desde la reposición que dejó la caja completa',
+      },
+    );
+    payload = {
+      titulo: `Por reponer · caja chica · ${fondo.responsable}`,
+      subtitulo: `Pendiente de reponer al ${fechaDmy(hoy)} · ${generado}`,
+      hoja: 'Por reponer',
+      encabezado_titulo: 'Lo pendiente',
+      encabezado,
+      filas,
+      n_gastos: nGastos,
+      total_gastos: tramo.total_gastos,
+      // La columna «Reintegro / ajuste (±)» lista también las reposiciones
+      // parciales: su TOTAL es la suma de lo que la columna enseña.
+      total_otros: centavos(tramo.total_otros + totalParciales),
+      totales_titulo: 'Totales',
+      totales: [
+        {
+          etiqueta: 'Gastos del periodo',
+          valor: plural(nGastos, 'gasto', 'gastos'),
+          nota: `Desde la reposición del ${fechaDmy(tramo.anterior.fecha)}, la última que dejó la caja completa`,
+        },
+        ...veniaDeAntes,
+        { etiqueta: 'Σ gastos del periodo', valor: tramo.total_gastos },
+        {
+          etiqueta: 'Reposiciones parciales del periodo',
+          valor: totalParciales,
+          nota: `${cuantas} · ya se ${parciales.length === 1 ? 'entregó' : 'entregaron'}: se ${parciales.length === 1 ? 'resta' : 'restan'} de lo gastado`,
+        },
+        ...cambioFondoDato,
+        ...otrosDato,
+        { etiqueta: 'Saldo del libro hoy', valor: tramo.saldo_antes },
+        {
+          etiqueta: 'POR REPONER HOY',
+          valor: tramo.por_reponer_antes,
+          destacado: true,
+        },
+      ],
+      avisos: [
+        `La última reposición (${fechaDmy(ultima.fecha)} · ${montoTexto(ultima.monto)}) no dejó la caja completa: quedaron ${montoTexto(ultima.por_reponer)} por reponer. Por eso se listan todos los gastos desde la última reposición que sí la dejó completa (${fechaDmy(tramo.anterior.fecha)}); ${parciales.length === 1 ? 'la reposición parcial aparece como renglón y ya está restada' : 'las reposiciones parciales aparecen como renglones y ya están restadas'}.`,
+        ...(input.avisosExtra ?? []),
+      ],
+      sin_filas: 'Sin gastos pendientes desde la última reposición.',
     };
   } else {
     encabezado.push(
