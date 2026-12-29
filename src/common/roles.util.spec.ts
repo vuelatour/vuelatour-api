@@ -4,11 +4,13 @@ import {
   CATEGORIAS_SOLO_DIRECCION,
   CATEGORIA_GASTOS_PERSONALES,
   CATEGORIA_NOMINA,
+  CODIGO_CAJA_PROPIA_SOLO_CONSULTA,
   CODIGO_CAJA_SOLO_DIRECCION,
   CODIGO_CATEGORIA_SOLO_DIRECCION,
   CODIGO_SOLO_DIRECCION_ACCESO_GASTOS_PERSONALES,
   CODIGO_SOLO_DIRECCION_ACCESO_NOMINA,
   CODIGO_SOLO_DIRECCION_USUARIOS,
+  MENSAJE_CAJA_PROPIA_SOLO_CONSULTA,
   MENSAJE_CAJA_SOLO_DIRECCION,
   MENSAJE_CATEGORIA_SOLO_DIRECCION,
   MENSAJE_GASTOS_PERSONALES_SIN_ACCESO,
@@ -21,6 +23,7 @@ import {
   ROLES_NOMINA_POR_ROL,
   actorPuedeAsignarRol,
   actorPuedeTocarUsuario,
+  cajaPropiaSoloConsulta,
   categoriaAdmiteAccesoPorPersona,
   categoriaSoloDireccion,
   categoriaVedadaAUsuario,
@@ -319,6 +322,60 @@ describe('roles.util — Dirección y Administración', () => {
       expect(CODIGO_CAJA_SOLO_DIRECCION).toBe('CAJA_SOLO_DIRECCION');
       expect(MENSAJE_CAJA_SOLO_DIRECCION).toBe(
         'La caja chica de Dirección solo la ve Dirección.',
+      );
+    });
+  });
+
+  // 28-dic-2026, invariante 157. El panel tiene el espejo de esta tabla en
+  // `lib/admin/__tests__/caja-chica-fondo.test.ts`.
+  describe('caja chica propia fondeada por otra: solo consulta', () => {
+    const YO = 'u-yo';
+    const fondeada = { usuario_id: YO, fondo_origen_id: 'f-madre' };
+    const sinMadre = { usuario_id: YO, fondo_origen_id: null };
+    const deOtro = { usuario_id: 'u-otro', fondo_origen_id: 'f-madre' };
+
+    it('es SU caja y la fondea otra ⇒ solo consulta, con cualquier rol que no sea Dirección', () => {
+      for (const rol of [
+        'ADMIN',
+        'FACTURACION',
+        'COORDINADOR',
+        'SOCIO',
+        'PILOTO',
+        undefined,
+        null,
+      ]) {
+        expect(cajaPropiaSoloConsulta(YO, rol, fondeada)).toBe(true);
+      }
+    });
+    it('Dirección no tiene la veda', () => {
+      expect(cajaPropiaSoloConsulta(YO, 'DIRECCION', fondeada)).toBe(false);
+    });
+    it('la caja de otra persona y la caja que nadie fondea se mueven como siempre', () => {
+      expect(cajaPropiaSoloConsulta(YO, 'ADMIN', deOtro)).toBe(false);
+      expect(cajaPropiaSoloConsulta(YO, 'ADMIN', sinMadre)).toBe(false);
+      expect(
+        cajaPropiaSoloConsulta(YO, 'ADMIN', {
+          usuario_id: YO,
+          fondo_origen_id: undefined,
+        }),
+      ).toBe(false);
+    });
+    it('sin saber quién pregunta o de quién es la caja no se afirma la veda', () => {
+      expect(cajaPropiaSoloConsulta(null, 'ADMIN', fondeada)).toBe(false);
+      expect(cajaPropiaSoloConsulta(undefined, 'ADMIN', fondeada)).toBe(false);
+      expect(cajaPropiaSoloConsulta('', 'ADMIN', fondeada)).toBe(false);
+      expect(
+        cajaPropiaSoloConsulta(YO, 'ADMIN', { fondo_origen_id: 'f-madre' }),
+      ).toBe(false);
+      expect(cajaPropiaSoloConsulta(YO, 'ADMIN', null)).toBe(false);
+      expect(cajaPropiaSoloConsulta(YO, 'ADMIN', undefined)).toBe(false);
+    });
+    it('código y texto del 403', () => {
+      expect(CODIGO_CAJA_PROPIA_SOLO_CONSULTA).toBe(
+        'CAJA_PROPIA_SOLO_CONSULTA',
+      );
+      expect(MENSAJE_CAJA_PROPIA_SOLO_CONSULTA).toBe(
+        'Esta caja es tuya y la fondea otra caja: tú solo la consultas. Las reposiciones, los cambios de fondo, el vínculo y las correcciones los hace quien te la fondea.',
       );
     });
   });

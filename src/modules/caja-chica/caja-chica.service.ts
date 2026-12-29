@@ -12,11 +12,16 @@ import {
 import { SupabaseService } from '../supabase/supabase.service';
 import type { Rol } from '../../common/types/auth.types';
 import {
+  CODIGO_CAJA_PROPIA_SOLO_CONSULTA,
   CODIGO_CAJA_SOLO_DIRECCION,
+  MENSAJE_CAJA_PROPIA_SOLO_CONSULTA,
   MENSAJE_CAJA_SOLO_DIRECCION,
+  cajaPropiaSoloConsulta,
   esAdministracion,
+  esDireccion,
   rolVeFondo,
   type FondoConDueno,
+  type FondoConOrigen,
 } from '../../common/roles.util';
 import { PyservicesService } from '../pyservices/pyservices.service';
 import {
@@ -440,7 +445,7 @@ export class CajaChicaService {
 
   // ===== Fondos =====
 
-  async listFondos(filters: ListFondosQuery, actorRol?: Rol) {
+  async listFondos(filters: ListFondosQuery, actorRol?: Rol, actorId?: string) {
     let q = this.supabase.service
       .from('caja_chica_fondo')
       .select(FONDO_COLS, { count: 'exact' })
@@ -495,6 +500,18 @@ export class CajaChicaService {
         ),
         ultima_reposicion: this.ultimaReposicion(movsByFondo.get(fo.id) ?? []),
         ...(cierres ? { cierre: cierres.get(fo.id) ?? null } : {}),
+        // ADITIVO (28-dic-2026, invariante 157): ¿quien pregunta tiene esta
+        // caja en solo consulta (es la suya y la fondea otra)? Sin la llave =
+        // no se supo quién pregunta.
+        ...(actorId
+          ? {
+              caja_propia_solo_consulta: cajaPropiaSoloConsulta(
+                actorId,
+                actorRol,
+                fo,
+              ),
+            }
+          : {}),
       };
     });
 
@@ -641,6 +658,26 @@ export class CajaChicaService {
     });
   }
 
+  /**
+   * CAJA PROPIA FONDEADA POR OTRA = SOLO CONSULTA (28-dic-2026, invariante
+   * 157): quien abre SU caja no la mueve; la mueve quien se la fondea.
+   * Dirección no tiene la veda. Va en TODA escritura del fondo y de sus
+   * movimientos, justo después de `assertFondoVisible`.
+   */
+  private assertCajaNoEsPropia(
+    fondo: unknown,
+    actorId?: string | null,
+    actorRol?: Rol,
+  ): void {
+    if (!cajaPropiaSoloConsulta(actorId, actorRol, fondo as FondoConOrigen)) {
+      return;
+    }
+    throw new ForbiddenException({
+      message: MENSAJE_CAJA_PROPIA_SOLO_CONSULTA,
+      error: CODIGO_CAJA_PROPIA_SOLO_CONSULTA,
+    });
+  }
+
   /** Misma veda a partir del id del fondo; solo lee de más para Administración. */
   private async assertFondoIdVisible(
     fondoId: string,
@@ -651,6 +688,21 @@ export class CajaChicaService {
       (await this.findFondo(fondoId)) as unknown as FondoConDueno,
       actorRol,
     );
+  }
+
+  /**
+   * ESCRITURAS: las dos vedas (invariantes 122 y 157) a partir del id del
+   * fondo. Ninguna aplica a Dirección, que no paga la lectura.
+   */
+  private async assertFondoIdGestionable(
+    fondoId: string,
+    actorId?: string | null,
+    actorRol?: Rol,
+  ): Promise<void> {
+    if (esDireccion(actorRol)) return;
+    const fondo = await this.findFondo(fondoId);
+    this.assertFondoVisible(fondo as unknown as FondoConDueno, actorRol);
+    this.assertCajaNoEsPropia(fondo, actorId, actorRol);
   }
 
   async findFondo(id: string) {
@@ -876,7 +928,7 @@ export class CajaChicaService {
   }
 
   /** Detalle con historial unificado (movimientos + gastos efectivo) y saldo corrido. */
-  async getFondoDetail(id: string, actorRol?: Rol) {
+  async getFondoDetail(id: string, actorRol?: Rol, actorId?: string) {
     const fondo = (await this.findFondo(id)) as FondoRow;
     this.assertFondoVisible(fondo as unknown as FondoConDueno, actorRol);
     const { movs, efectivo, historial, porPagar, cambios } =
@@ -1001,6 +1053,19 @@ export class CajaChicaService {
       // fondea, con su por reponer. [] = no fondea ninguna; null = la lectura
       // cayó (jamás un [] falso).
       cajas_fondeadas: cajasFondeadas,
+      // ADITIVO (28-dic-2026, invariante 157): ¿quien pregunta tiene esta
+      // caja en solo consulta (es la suya y la fondea otra)? Es la MISMA
+      // regla que rechaza sus escrituras con 403 `CAJA_PROPIA_SOLO_CONSULTA`;
+      // el panel la lee de aquí. Sin la llave = no se supo quién pregunta.
+      ...(actorId
+        ? {
+            caja_propia_solo_consulta: cajaPropiaSoloConsulta(
+              actorId,
+              actorRol,
+              fondo,
+            ),
+          }
+        : {}),
     };
   }
 
@@ -1214,7 +1279,7 @@ export class CajaChicaService {
     return { data: elegibles.map((u) => ({ ...u, tiene_fondo_caja: false })) };
   }
 
-  async createFondo(dto: CreateFondoDto, userId: string) {
+  async createFondo(dto: CreateFondoDto, userId: string, actorRol?: Rol) {
     const { data, error } = await this.supabase.service
       .from('caja_chica_fondo')
       .insert({
@@ -1240,10 +1305,13 @@ export class CajaChicaService {
           .maybeSingle();
         const fondo = existente as { id: string; activo: boolean } | null;
         if (fondo && !fondo.activo) {
+          // Con el rol de quien lo pide: reabrir pasa por las mismas vedas
+          // que cualquier otra escritura del fondo (invariantes 122 y 157).
           return this.updateFondo(
             fondo.id,
             { activo: true, notas: dto.notas },
             userId,
+            actorRol,
           );
         }
         throw new BadRequestException(
@@ -1267,7 +1335,7 @@ export class CajaChicaService {
     userId: string,
     actorRol?: Rol,
   ) {
-    await this.assertFondoIdVisible(id, actorRol);
+    await this.assertFondoIdGestionable(id, userId, actorRol);
     if (Object.keys(dto).length === 0) return this.findFondo(id);
     // CAJAS VINCULADAS (20-ago-2026): validar el vínculo ANTES de escribir.
     // `retroactivo` es una instrucción, no una columna — se separa del patch.
@@ -1535,6 +1603,7 @@ export class CajaChicaService {
   ) {
     const fondo = (await this.findFondo(id)) as FondoRow;
     this.assertFondoVisible(fondo as unknown as FondoConDueno, actorRol);
+    this.assertCajaNoEsPropia(fondo, userId, actorRol);
     this.assertCajaAbierta(fondo);
     const anterior = montoFondoDe(fondo.monto_fondo);
     const nuevo = round2(dto.monto_fondo);
@@ -1730,6 +1799,7 @@ export class CajaChicaService {
   ) {
     const fondo = (await this.findFondo(id)) as FondoRow;
     this.assertFondoVisible(fondo as unknown as FondoConDueno, actorRol);
+    this.assertCajaNoEsPropia(fondo, userId, actorRol);
     const datos = await this.datosDeCierre(fondo);
     if (!datos.puede_cerrar) {
       throw new ConflictException({
@@ -1823,6 +1893,7 @@ export class CajaChicaService {
   ) {
     const fondo = (await this.findFondo(id)) as FondoRow;
     this.assertFondoVisible(fondo as unknown as FondoConDueno, actorRol);
+    this.assertCajaNoEsPropia(fondo, userId, actorRol);
     if ((fondo as { activo?: unknown }).activo === true) {
       throw new ConflictException({
         message: 'Esta caja ya está abierta.',
@@ -1875,6 +1946,7 @@ export class CajaChicaService {
   ) {
     const fondo = (await this.findFondo(fondoId)) as { moneda: MonedaCaja }; // 404 si no existe
     this.assertFondoVisible(fondo as unknown as FondoConDueno, actorRol);
+    this.assertCajaNoEsPropia(fondo, userId, actorRol);
     // Una caja CERRADA no se mueve (23-dic-2026, invariante 155).
     this.assertCajaAbierta(fondo);
 
@@ -2094,6 +2166,7 @@ export class CajaChicaService {
       (mov as { fondo_id: string }).fondo_id,
     );
     this.assertFondoVisible(fondoDelMov as unknown as FondoConDueno, actorRol);
+    this.assertCajaNoEsPropia(fondoDelMov, userId, actorRol);
     // Una caja CERRADA no se mueve (23-dic-2026, invariante 155).
     this.assertCajaAbierta(fondoDelMov);
     // Un ESPEJO sigue a su origen: se corrige desde la reposición de la
@@ -2221,7 +2294,7 @@ export class CajaChicaService {
   /** Elimina un movimiento (la UI confirma): el saldo recalcula solo.
    * Borrar una REPOSICIÓN de caja vinculada arrastra su espejo (CASCADE);
    * el espejo directo no se borra — se quita desde su origen. */
-  async removeMovimiento(id: string, actorRol?: Rol) {
+  async removeMovimiento(id: string, actorRol?: Rol, actorId?: string) {
     const { data: mov, error: readErr } = await this.supabase.service
       .from('caja_chica_movimiento')
       .select('id, fondo_id, espejo_de_id, fecha')
@@ -2233,6 +2306,7 @@ export class CajaChicaService {
       (mov as { fondo_id: string }).fondo_id,
     );
     this.assertFondoVisible(fondoDelMov as unknown as FondoConDueno, actorRol);
+    this.assertCajaNoEsPropia(fondoDelMov, actorId, actorRol);
     // Una caja CERRADA no se mueve (23-dic-2026, invariante 155).
     this.assertCajaAbierta(fondoDelMov);
     // CIERRE DE MES (invariante 89): borrar un movimiento de un mes cerrado.

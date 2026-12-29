@@ -15042,6 +15042,53 @@ PartialType(CreateEscalaDto)`), así que son operación tanto como el
        `caja-chica.reposicion-xlsx.spec.ts` (servicio: caja que fondea otras
        y lectura fallida ⇒ periodo de siempre).
 
+157. **CAJA CHICA: LA CAJA PROPIA FONDEADA POR OTRA ES DE SOLO CONSULTA
+     (28-dic-2026, API 0.0.164, SIN migración; pyservices no cambia).** Pedido
+     de la caja madre: «que en su perfil de caja no puedan ellos mover, solo
+     que vean su fondo y sus totales, pero desde el mío mover nada más». El
+     panel ya lo escondía desde ese mismo día, pero era regla de PANTALLA:
+     Administración y Facturación seguían pasando el `@Roles` de las rutas en
+     su propia caja. El dueño confirmó llevarla al API.
+     - **Regla (fuente única, PURA: `common/roles.util.ts#cajaPropiaSoloConsulta`)**:
+       quien pregunta es el DUEÑO del fondo (`fondo.usuario_id`) **y** el
+       fondo tiene `fondo_origen_id` **y** su rol no es DIRECCION. Sin actor o
+       sin dueño conocidos ⇒ false (la veda nunca nace de un dato que falta).
+       Mira el vínculo de HOY: una caja sin madre (la caja madre misma) se
+       mueve como siempre, y quien tiene caja fondeada sigue moviendo las de
+       OTROS con su rol de gestión.
+     - **403 `CAJA_PROPIA_SOLO_CONSULTA`** (`MENSAJE_CAJA_PROPIA_SOLO_CONSULTA`)
+       en TODA escritura del fondo y de sus movimientos, justo después de
+       `assertFondoVisible` (`assertCajaNoEsPropia`): `updateFondo` (notas,
+       moneda, monto, cerrar/reabrir por el PATCH y **el vínculo**: no puede
+       desvincularse para saltarse la regla), `cambiarMontoFondo`,
+       `cerrarFondo`, `reabrirFondo`, `createMovimiento`, `updateMovimiento`
+       y `removeMovimiento`. `updateFondo` usa `assertFondoIdGestionable`
+       (las dos vedas, 122 y 157, con UNA lectura; Dirección no la paga).
+       Los ESPEJOS no pasan por ahí: los escribe el servicio por dentro
+       (`insertarEspejo`), así que la reposición que registra quien fondea
+       sigue dejando su reintegro en la caja madre.
+     - **Las LECTURAS no cambian**: detalle, lista, vista previa del cierre y
+       los dos Excel. Los gastos en efectivo del dueño tampoco (son del módulo
+       de Gastos y son justo lo que esa persona captura).
+     - **Quién pregunta viaja al servicio**: el controller pasa `c.userId` a
+       `listFondos`, `getFondoDetail` y `removeMovimiento` (el DELETE solo
+       llevaba el rol) y `c.rol` a `createFondo`. Efecto de esto último: la
+       rama «esa persona ya tiene una caja CERRADA ⇒ se reabre» de
+       `createFondo` pasa ahora por las mismas vedas que cualquier escritura
+       (antes llamaba a `updateFondo` sin rol y Administración podía reabrir
+       así la caja cerrada de Dirección, contra la invariante 122).
+     - **ADITIVO `caja_propia_solo_consulta: boolean`** en `GET fondos/:id` y
+       en cada fila de `GET fondos` (solo cuando se sabe quién pregunta; al
+       final de la respuesta): la MISMA función que decide el 403. El panel la
+       lee de ahí para esconder los controles; ya no la decide él.
+     - `/caja-chica/me` y la app no cambian: la app nunca movió la caja.
+     - Specs: `common/roles.util.spec.ts` (la tabla de la regla),
+       `caja-chica.service.caja-propia.spec.ts` (las 10 escrituras rechazadas
+       sin escribir nada, Administración y Facturación; quién sí la mueve;
+       Dirección; reabrir por «Abrir fondo»; la llave en detalle y lista) y
+       `caja-chica.controller.caja-propia.spec.ts` (HTTP real: cada ruta pasa
+       persona y rol, y el 403 llega con su `code`).
+
 ## Convenciones NestJS
 
 - **Orden de rutas**: las rutas literales (`taco-live`, `descansos`,
@@ -15783,6 +15830,16 @@ mantenimientos, errores, huerfanos_borrados, desde, hasta, nota}`; nunca
   `lib/admin/facturas-emitidas.ts` (lectura, formulario y aviso ámbar).
 
 ## Migraciones y despliegue
+
+- **DESPLIEGUE DEL 0.0.164 (28-dic-2026; invariante 157, la caja propia
+  fondeada por otra es de solo consulta).** Sin migración; pyservices no
+  cambia. Orden: API ⇒ panel (el panel nuevo lee
+  `caja_propia_solo_consulta`; con un API previo cae a su regla de pantalla
+  del mismo día, y el panel previo con el API nuevo sigue igual porque ya
+  escondía esos controles). `GET /v1/version` = 0.0.164. Ningún número se
+  mueve. Lo que cambia: quien tiene su caja fondeada por otra recibe 403
+  `CAJA_PROPIA_SOLO_CONSULTA` si intenta moverla (al 28-dic-2026, dos
+  personas de oficina; ninguna registraba ya en su propia caja).
 
 - **DESPLIEGUE DEL 0.0.163 (28-dic-2026; invariante 156, «Por reponer» tras
   una reposición parcial).** Sin migración; pyservices y panel no cambian.

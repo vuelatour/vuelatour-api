@@ -274,6 +274,41 @@ export const CODIGO_CAJA_SOLO_DIRECCION = 'CAJA_SOLO_DIRECCION';
 export const MENSAJE_CAJA_SOLO_DIRECCION =
   'La caja chica de Dirección solo la ve Dirección.';
 
+// ===== Caja chica PROPIA fondeada por otra: solo consulta =====
+// (28-dic-2026, API 0.0.164, invariante 157)
+//
+// Pedido de la caja madre: «que en su perfil de caja no puedan ellos mover,
+// solo que vean su fondo y sus totales, pero desde el mío mover nada más».
+// Quien abre SU caja, y esa caja la fondea otra (`fondo_origen_id`), la
+// consulta pero no la mueve: reposiciones, cambios de fondo, cierre,
+// reapertura, vínculo y correcciones los hace quien se la fondea. Dirección
+// no tiene la veda. Una caja sin madre (la caja madre misma) tampoco.
+
+/** Lo mínimo de un fondo para saber si es la caja PROPIA fondeada por otra. */
+export interface FondoConOrigen {
+  usuario_id?: string | null;
+  fondo_origen_id?: string | null;
+}
+
+/**
+ * ¿Este actor tiene la caja en SOLO CONSULTA? Es SU caja y la fondea otra.
+ * Sin actor o sin dueño conocidos no se afirma nada (false): la veda nunca
+ * nace de un dato que falta.
+ */
+export function cajaPropiaSoloConsulta(
+  actorId: string | null | undefined,
+  actorRol: RolLike,
+  fondo: FondoConOrigen | null | undefined,
+): boolean {
+  if (!actorId || !fondo?.usuario_id) return false;
+  if (esDireccion(actorRol)) return false;
+  return fondo.usuario_id === actorId && fondo.fondo_origen_id != null;
+}
+
+export const CODIGO_CAJA_PROPIA_SOLO_CONSULTA = 'CAJA_PROPIA_SOLO_CONSULTA';
+export const MENSAJE_CAJA_PROPIA_SOLO_CONSULTA =
+  'Esta caja es tuya y la fondea otra caja: tú solo la consultas. Las reposiciones, los cambios de fondo, el vínculo y las correcciones los hace quien te la fondea.';
+
 // ===== Usuarios =====
 
 /** Solo Dirección da (o quita) el rol de Dirección. */

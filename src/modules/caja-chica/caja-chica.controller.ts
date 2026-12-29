@@ -66,7 +66,7 @@ export class CajaChicaController {
   @ApiOperation({ summary: 'List funds with computed balance' })
   listFondos(@Query() q: ListFondosQuery, @CurrentUser() c: AuthenticatedUser) {
     // Administración no ve la caja de Dirección (invariante 122).
-    return this.caja.listFondos(q, c.rol);
+    return this.caja.listFondos(q, c.rol, c.userId);
   }
 
   @Post('fondos')
@@ -78,7 +78,7 @@ export class CajaChicaController {
     @Body() dto: CreateFondoDto,
     @CurrentUser() c: AuthenticatedUser,
   ) {
-    return this.caja.createFondo(dto, c.userId);
+    return this.caja.createFondo(dto, c.userId, c.rol);
   }
 
   @Get('fondos/:id')
@@ -91,7 +91,7 @@ export class CajaChicaController {
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() c: AuthenticatedUser,
   ) {
-    return this.caja.getFondoDetail(id, c.rol);
+    return this.caja.getFondoDetail(id, c.rol, c.userId);
   }
 
   // Excel de lo PENDIENTE por reponer HOY (24-sep-2026): el mismo formato
@@ -238,6 +238,6 @@ export class CajaChicaController {
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() c: AuthenticatedUser,
   ) {
-    return this.caja.removeMovimiento(id, c.rol);
+    return this.caja.removeMovimiento(id, c.rol, c.userId);
   }
 }
