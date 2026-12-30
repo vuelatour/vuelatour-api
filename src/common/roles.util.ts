@@ -309,6 +309,64 @@ export const CODIGO_CAJA_PROPIA_SOLO_CONSULTA = 'CAJA_PROPIA_SOLO_CONSULTA';
 export const MENSAJE_CAJA_PROPIA_SOLO_CONSULTA =
   'Esta caja es tuya y la fondea otra caja: tú solo la consultas. Las reposiciones, los cambios de fondo, el vínculo y las correcciones los hace quien te la fondea.';
 
+// ===== Caja FONDEADA por otra: la mueven quien la fondea y Dirección =====
+// (30-dic-2026, API 0.0.165, invariante 158)
+//
+// Decisión de Dirección sobre la regla anterior: «restringe para que solo la
+// caja madre y dirección muevan». Una caja que fondea otra (`fondo_origen_id`)
+// la mueven SOLO el dueño de la caja que la fondea y Dirección; el resto de
+// la oficina la consulta. La caja propia fondeada (arriba) es el caso
+// particular de esta regla y conserva su código y su texto. Una caja que
+// nadie fondea (la caja madre misma) no cambia.
+
+/**
+ * ¿Este actor tiene en SOLO CONSULTA una caja que fondea otra, por no ser
+ * quien la fondea ni Dirección? `madreUsuarioId` = dueño de la caja madre;
+ * null/undefined = no hay a quién reconocer como quien la fondea, y entonces
+ * solo Dirección la mueve (con `null` sirve además para preguntar «¿hace
+ * falta leer a la madre?»). Sin persona o sin rol conocidos no se afirma
+ * nada: el controller pasa los dos en cada ruta.
+ */
+export function cajaFondeadaSoloConsulta(
+  actorId: string | null | undefined,
+  actorRol: RolLike,
+  fondo: FondoConOrigen | null | undefined,
+  madreUsuarioId: string | null | undefined,
+): boolean {
+  if (!fondo || fondo.fondo_origen_id == null) return false;
+  if (!actorId || !actorRol) return false;
+  if (esDireccion(actorRol)) return false;
+  return madreUsuarioId !== actorId;
+}
+
+/**
+ * ¿Quien pregunta NO mueve esta caja? Las dos reglas juntas (la propia y la
+ * fondeada por una caja que no es la suya), con el dueño de la madre ya leído.
+ */
+export function cajaSoloConsulta(
+  actorId: string | null | undefined,
+  actorRol: RolLike,
+  fondo: FondoConOrigen | null | undefined,
+  madreUsuarioId: string | null | undefined,
+): boolean {
+  return (
+    cajaPropiaSoloConsulta(actorId, actorRol, fondo) ||
+    cajaFondeadaSoloConsulta(actorId, actorRol, fondo, madreUsuarioId)
+  );
+}
+
+export const CODIGO_CAJA_FONDEADA_SOLO_CONSULTA = 'CAJA_FONDEADA_SOLO_CONSULTA';
+
+/** Texto del 403: nombra a quien la fondea cuando se sabe. */
+export function mensajeCajaFondeadaSoloConsulta(
+  nombreMadre?: string | null,
+): string {
+  const nombre = typeof nombreMadre === 'string' ? nombreMadre.trim() : '';
+  return nombre
+    ? `Esta caja la fondea la caja de ${nombre}: solo ${nombre} y Dirección la mueven. Tú solo la consultas.`
+    : 'Esta caja la fondea otra caja: solo quien la fondea y Dirección la mueven. Tú solo la consultas.';
+}
+
 // ===== Usuarios =====
 
 /** Solo Dirección da (o quita) el rol de Dirección. */

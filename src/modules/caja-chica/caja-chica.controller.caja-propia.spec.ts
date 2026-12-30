@@ -2,7 +2,9 @@
 // invariante 157): la regla se decide con QUIÉN pregunta, así que el
 // controller tiene que pasar `c.userId` (además del rol) al servicio en cada
 // ruta, y el 403 debe llegar con su `code`. El servicio se stubbea: su lógica
-// vive en caja-chica.service.caja-propia.spec.ts.
+// vive en caja-chica.service.caja-propia.spec.ts. Lo mismo vale para la regla
+// del 30-dic-2026 (invariante 158): una caja que fondea otra solo la mueven
+// quien la fondea y Dirección.
 import {
   ForbiddenException,
   ValidationPipe,
@@ -14,8 +16,10 @@ import type { NextFunction, Request, Response } from 'express';
 import request from 'supertest';
 import { AllExceptionsFilter } from '../../common/filters/all-exceptions.filter';
 import {
+  CODIGO_CAJA_FONDEADA_SOLO_CONSULTA,
   CODIGO_CAJA_PROPIA_SOLO_CONSULTA,
   MENSAJE_CAJA_PROPIA_SOLO_CONSULTA,
+  mensajeCajaFondeadaSoloConsulta,
 } from '../../common/roles.util';
 import { Rol } from '../../common/types/auth.types';
 import { CajaChicaController } from './caja-chica.controller';
@@ -182,5 +186,24 @@ describe('CajaChicaController — quién pregunta viaja al servicio', () => {
       code: CODIGO_CAJA_PROPIA_SOLO_CONSULTA,
       message: MENSAJE_CAJA_PROPIA_SOLO_CONSULTA,
     });
+  });
+
+  it('el 403 CAJA_FONDEADA_SOLO_CONSULTA llega con su code y dice quién sí la mueve', async () => {
+    const mensaje = mensajeCajaFondeadaSoloConsulta('Encargada de caja');
+    svc.cambiarMontoFondo.mockRejectedValue(
+      new ForbiddenException({
+        message: mensaje,
+        error: CODIGO_CAJA_FONDEADA_SOLO_CONSULTA,
+      }),
+    );
+    const res = await request(http())
+      .post(`/v1/caja-chica/fondos/${FONDO}/monto`)
+      .send({ monto_fondo: 2000 });
+    expect(res.status).toBe(403);
+    expect(res.body).toMatchObject({
+      code: CODIGO_CAJA_FONDEADA_SOLO_CONSULTA,
+      message: mensaje,
+    });
+    expect(mensaje).toContain('Encargada de caja');
   });
 });

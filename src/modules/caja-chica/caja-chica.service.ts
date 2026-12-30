@@ -12,13 +12,17 @@ import {
 import { SupabaseService } from '../supabase/supabase.service';
 import type { Rol } from '../../common/types/auth.types';
 import {
+  CODIGO_CAJA_FONDEADA_SOLO_CONSULTA,
   CODIGO_CAJA_PROPIA_SOLO_CONSULTA,
   CODIGO_CAJA_SOLO_DIRECCION,
   MENSAJE_CAJA_PROPIA_SOLO_CONSULTA,
   MENSAJE_CAJA_SOLO_DIRECCION,
+  cajaFondeadaSoloConsulta,
   cajaPropiaSoloConsulta,
+  cajaSoloConsulta,
   esAdministracion,
   esDireccion,
+  mensajeCajaFondeadaSoloConsulta,
   rolVeFondo,
   type FondoConDueno,
   type FondoConOrigen,
@@ -133,6 +137,16 @@ type CambioFondoRow = {
 
 /** Código de «esta caja está cerrada» (409). */
 export const CODIGO_CAJA_CERRADA = 'CAJA_CERRADA';
+
+/**
+ * Reabrir, cambiar el monto y cerrar cuando los encadena `updateFondo` (el
+ * PATCH del fondo): «quién mueve esta caja» ya se decidió UNA vez, con la
+ * caja como estaba ANTES de la petición. Si el mismo PATCH cambió además el
+ * vínculo, volver a preguntar con el vínculo nuevo rechazaría el segundo paso
+ * con el primero ya escrito. Solo lo pasa `updateFondo`; las rutas no.
+ */
+type PasoDeUpdateFondo = { quienMueveYaRevisado?: boolean };
+const YA_REVISADO: PasoDeUpdateFondo = { quienMueveYaRevisado: true };
 
 /** Lo que el diálogo «Cerrar caja» enseña antes de confirmar. */
 export type DatosCierreCaja = {
@@ -469,10 +483,13 @@ export class CajaChicaService {
       (f) => (f as { usuario_id: string }).usuario_id,
     );
     const soloCerradas = filters.activo === false;
-    const [movsByFondo, efectivoByUsuario, cierres, cerradas] =
+    const [movsByFondo, efectivoByUsuario, madres, cierres, cerradas] =
       await Promise.all([
         this.movsByFondos(fondoIds),
         this.efectivoByUsuarios(usuarioIds),
+        // Dueño de cada caja madre de la página (invariante 158): de las
+        // filas ya leídas; consulta de más solo si una madre no vino.
+        this.duenosDeMadres(todas, rows, actorId, actorRol),
         // ADITIVOS (23-dic-2026, invariante 155), best-effort: cuándo y
         // quién cerró cada caja de la lista de CERRADAS, y cuántas cerradas
         // hay para el interruptor «Ver cajas cerradas» de la lista normal.
@@ -512,6 +529,11 @@ export class CajaChicaService {
               ),
             }
           : {}),
+        // ADITIVO (30-dic-2026, invariante 158): ¿quien pregunta NO mueve
+        // esta caja? (la suya fondeada por otra, o fondeada por una caja que
+        // no es la suya). Sin la llave = no se supo quién pregunta o no se
+        // pudo leer a la caja madre.
+        ...this.llaveSoloConsulta(fo, madres, actorId, actorRol),
       };
     });
 
@@ -661,8 +683,8 @@ export class CajaChicaService {
   /**
    * CAJA PROPIA FONDEADA POR OTRA = SOLO CONSULTA (28-dic-2026, invariante
    * 157): quien abre SU caja no la mueve; la mueve quien se la fondea.
-   * Dirección no tiene la veda. Va en TODA escritura del fondo y de sus
-   * movimientos, justo después de `assertFondoVisible`.
+   * Dirección no tiene la veda. Las escrituras no la llaman directo: pasan
+   * por `assertCajaLaMueve`, que la incluye.
    */
   private assertCajaNoEsPropia(
     fondo: unknown,
@@ -678,6 +700,162 @@ export class CajaChicaService {
     });
   }
 
+  /**
+   * Dueño de una caja (quién fondea a las que cuelgan de ella). null = esa
+   * caja no existe. Un fallo de lectura LANZA: quien llama decide si es una
+   * escritura (no pasa) o una lectura (la llave no viaja).
+   */
+  private async duenoDeCaja(
+    fondoId: string,
+  ): Promise<{ usuario_id: string | null; nombre: string | null } | null> {
+    const { data, error } = await this.supabase.service
+      .from('caja_chica_fondo')
+      .select('id, usuario_id, usuario:usuario!usuario_id(nombre)')
+      .eq('id', fondoId)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    if (!data) return null;
+    const fila = data as { usuario_id?: unknown; usuario?: unknown };
+    return {
+      usuario_id: typeof fila.usuario_id === 'string' ? fila.usuario_id : null,
+      nombre: nombreEmbed(fila.usuario),
+    };
+  }
+
+  /**
+   * QUIÉN MUEVE UNA CAJA (invariantes 157 y 158). Va en TODA escritura del
+   * fondo y de sus movimientos, justo después de `assertFondoVisible`:
+   *  · la caja PROPIA fondeada por otra no la mueve su dueño (403
+   *    `CAJA_PROPIA_SOLO_CONSULTA`);
+   *  · una caja fondeada por otra la mueven SOLO quien la fondea (el dueño
+   *    de la caja madre) y Dirección (30-dic-2026; 403
+   *    `CAJA_FONDEADA_SOLO_CONSULTA`).
+   * Una caja que nadie fondea no cambia. A la caja madre solo se le lee el
+   * dueño cuando de eso depende la respuesta.
+   */
+  private async assertCajaLaMueve(
+    fondo: unknown,
+    actorId?: string | null,
+    actorRol?: Rol,
+  ): Promise<void> {
+    this.assertCajaNoEsPropia(fondo, actorId, actorRol);
+    const f = fondo as FondoConOrigen;
+    if (!cajaFondeadaSoloConsulta(actorId, actorRol, f, null)) return;
+    const madre = await this.duenoDeCaja(f.fondo_origen_id as string);
+    if (!cajaFondeadaSoloConsulta(actorId, actorRol, f, madre?.usuario_id)) {
+      return;
+    }
+    throw new ForbiddenException({
+      message: mensajeCajaFondeadaSoloConsulta(madre?.nombre),
+      error: CODIGO_CAJA_FONDEADA_SOLO_CONSULTA,
+    });
+  }
+
+  /**
+   * LECTURA: ¿quien pregunta tiene esta caja en solo consulta? La MISMA
+   * decisión de `assertCajaLaMueve`. `undefined` = no se pudo leer a la caja
+   * madre (warn): no se afirma nada y la llave no viaja.
+   */
+  private async soloConsultaDe(
+    fondo: unknown,
+    actorId: string,
+    actorRol?: Rol,
+  ): Promise<boolean | undefined> {
+    const f = fondo as FondoConOrigen;
+    if (cajaPropiaSoloConsulta(actorId, actorRol, f)) return true;
+    if (!cajaFondeadaSoloConsulta(actorId, actorRol, f, null)) return false;
+    try {
+      const madre = await this.duenoDeCaja(f.fondo_origen_id as string);
+      return cajaFondeadaSoloConsulta(actorId, actorRol, f, madre?.usuario_id);
+    } catch (err) {
+      this.logger.warn(
+        `Caja chica sin «quién la mueve»: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return undefined;
+    }
+  }
+
+  /**
+   * LECTURA EN LOTE (lista): dueño de cada caja MADRE de la página. Sale de
+   * las filas ya leídas; solo se consulta de más por las madres que no
+   * vinieron (otra página, o cerradas) y solo si de eso depende la respuesta
+   * de alguna fila. `completo: false` = esa lectura cayó (warn).
+   */
+  private async duenosDeMadres(
+    leidas: unknown[],
+    filas: unknown[],
+    actorId?: string,
+    actorRol?: Rol,
+  ): Promise<{ duenos: Map<string, string | null>; completo: boolean }> {
+    const duenos = new Map<string, string | null>();
+    for (const f of leidas as Array<{ id?: unknown; usuario_id?: unknown }>) {
+      if (typeof f.id !== 'string') continue;
+      duenos.set(f.id, typeof f.usuario_id === 'string' ? f.usuario_id : null);
+    }
+    const faltan = [
+      ...new Set(
+        (filas as FondoConOrigen[])
+          .filter((f) => cajaFondeadaSoloConsulta(actorId, actorRol, f, null))
+          .map((f) => f.fondo_origen_id as string)
+          .filter((id) => !duenos.has(id)),
+      ),
+    ];
+    if (faltan.length === 0) return { duenos, completo: true };
+    try {
+      const { data, error } = await this.supabase.service
+        .from('caja_chica_fondo')
+        .select('id, usuario_id')
+        .in('id', faltan);
+      if (error) throw new Error(error.message);
+      for (const f of (data ?? []) as Array<{
+        id: string;
+        usuario_id?: unknown;
+      }>) {
+        duenos.set(
+          f.id,
+          typeof f.usuario_id === 'string' ? f.usuario_id : null,
+        );
+      }
+      return { duenos, completo: true };
+    } catch (err) {
+      this.logger.warn(
+        `Caja chica sin «quién la mueve» en la lista: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return { duenos, completo: false };
+    }
+  }
+
+  /** `caja_solo_consulta` de una fila de la lista, con las madres ya leídas. */
+  private llaveSoloConsulta(
+    fondo: unknown,
+    madres: { duenos: Map<string, string | null>; completo: boolean },
+    actorId?: string,
+    actorRol?: Rol,
+  ): { caja_solo_consulta?: boolean } {
+    if (!actorId) return {};
+    const f = fondo as FondoConOrigen;
+    const origen = f.fondo_origen_id ?? null;
+    // La madre no vino y su lectura cayó: de esta fila no se afirma nada,
+    // salvo que la respuesta no dependa de ella.
+    if (
+      origen != null &&
+      !madres.duenos.has(origen) &&
+      !madres.completo &&
+      !cajaPropiaSoloConsulta(actorId, actorRol, f) &&
+      cajaFondeadaSoloConsulta(actorId, actorRol, f, null)
+    ) {
+      return {};
+    }
+    return {
+      caja_solo_consulta: cajaSoloConsulta(
+        actorId,
+        actorRol,
+        f,
+        origen != null ? madres.duenos.get(origen) : null,
+      ),
+    };
+  }
+
   /** Misma veda a partir del id del fondo; solo lee de más para Administración. */
   private async assertFondoIdVisible(
     fondoId: string,
@@ -691,7 +869,7 @@ export class CajaChicaService {
   }
 
   /**
-   * ESCRITURAS: las dos vedas (invariantes 122 y 157) a partir del id del
+   * ESCRITURAS: las vedas (invariantes 122, 157 y 158) a partir del id del
    * fondo. Ninguna aplica a Dirección, que no paga la lectura.
    */
   private async assertFondoIdGestionable(
@@ -702,7 +880,7 @@ export class CajaChicaService {
     if (esDireccion(actorRol)) return;
     const fondo = await this.findFondo(fondoId);
     this.assertFondoVisible(fondo as unknown as FondoConDueno, actorRol);
-    this.assertCajaNoEsPropia(fondo, actorId, actorRol);
+    await this.assertCajaLaMueve(fondo, actorId, actorRol);
   }
 
   async findFondo(id: string) {
@@ -935,13 +1113,17 @@ export class CajaChicaService {
       await this.cargarLibro(fondo);
     const ultimo = historial[historial.length - 1];
     const esAcumulada = fondo.es_acumulada === true;
-    const [balances, repuestoA, cajasFondeadas] = await Promise.all([
-      this.balancesDeGastos(
-        historial.filter((e) => e.origen === 'gasto').map((e) => e.id),
-      ),
-      this.repuestoADeEspejos(movs),
-      this.cajasFondeadas(fondo.id),
-    ]);
+    const [balances, repuestoA, cajasFondeadas, soloConsulta] =
+      await Promise.all([
+        this.balancesDeGastos(
+          historial.filter((e) => e.origen === 'gasto').map((e) => e.id),
+        ),
+        this.repuestoADeEspejos(movs),
+        this.cajasFondeadas(fondo.id),
+        actorId
+          ? this.soloConsultaDe(fondo, actorId, actorRol)
+          : Promise.resolve(undefined),
+      ]);
     // Caja MADRE: lo que cambió el fondo de las cajas que fondea (cierres,
     // reaperturas, cambios de monto) ancla su efectivo esperado. null = la
     // lectura cayó ⇒ el resumen no afirma nada.
@@ -1051,8 +1233,22 @@ export class CajaChicaService {
         : {}),
       // ADITIVO (15-oct-2026, invariante 83): cajas ACTIVAS que esta caja
       // fondea, con su por reponer. [] = no fondea ninguna; null = la lectura
-      // cayó (jamás un [] falso).
-      cajas_fondeadas: cajasFondeadas,
+      // cayó (jamás un [] falso). ADITIVO por caja (30-dic-2026, invariante
+      // 158): `caja_solo_consulta` = quien pregunta NO mueve esa caja (la
+      // fondea ESTA: la mueven el dueño de esta caja y Dirección). Sin saber
+      // quién pregunta, la llave no viaja.
+      cajas_fondeadas:
+        cajasFondeadas && actorId
+          ? cajasFondeadas.map((c) => ({
+              ...c,
+              caja_solo_consulta: cajaSoloConsulta(
+                actorId,
+                actorRol,
+                { usuario_id: c.usuario_id, fondo_origen_id: fondo.id },
+                fondo.usuario_id,
+              ),
+            }))
+          : cajasFondeadas,
       // ADITIVO (28-dic-2026, invariante 157): ¿quien pregunta tiene esta
       // caja en solo consulta (es la suya y la fondea otra)? Es la MISMA
       // regla que rechaza sus escrituras con 403 `CAJA_PROPIA_SOLO_CONSULTA`;
@@ -1065,6 +1261,14 @@ export class CajaChicaService {
               fondo,
             ),
           }
+        : {}),
+      // ADITIVO (30-dic-2026, invariante 158): ¿quien pregunta NO mueve esta
+      // caja? La suya fondeada por otra, o una fondeada por una caja que no
+      // es la suya (la mueven quien la fondea y Dirección). Es la MISMA
+      // decisión que rechaza las escrituras con 403. Sin la llave = no se
+      // supo quién pregunta o no se pudo leer a la caja madre.
+      ...(soloConsulta !== undefined
+        ? { caja_solo_consulta: soloConsulta }
         : {}),
     };
   }
@@ -1397,7 +1601,7 @@ export class CajaChicaService {
     }
     const estaba = (data as { activo?: unknown }).activo === true;
     if (activo === true && !estaba) {
-      data = await this.reabrirFondo(id, {}, userId, actorRol);
+      data = await this.reabrirFondo(id, {}, userId, actorRol, YA_REVISADO);
     }
     if (
       montoNuevo !== undefined &&
@@ -1408,10 +1612,11 @@ export class CajaChicaService {
         { monto_fondo: montoNuevo },
         userId,
         actorRol,
+        YA_REVISADO,
       );
     }
     if (activo === false && estaba) {
-      data = await this.cerrarFondo(id, {}, userId, actorRol);
+      data = await this.cerrarFondo(id, {}, userId, actorRol, YA_REVISADO);
     }
     return data;
   }
@@ -1600,10 +1805,13 @@ export class CajaChicaService {
     dto: CambiarMontoFondoDto,
     userId: string,
     actorRol?: Rol,
+    interno?: PasoDeUpdateFondo,
   ) {
     const fondo = (await this.findFondo(id)) as FondoRow;
     this.assertFondoVisible(fondo as unknown as FondoConDueno, actorRol);
-    this.assertCajaNoEsPropia(fondo, userId, actorRol);
+    if (!interno?.quienMueveYaRevisado) {
+      await this.assertCajaLaMueve(fondo, userId, actorRol);
+    }
     this.assertCajaAbierta(fondo);
     const anterior = montoFondoDe(fondo.monto_fondo);
     const nuevo = round2(dto.monto_fondo);
@@ -1796,10 +2004,13 @@ export class CajaChicaService {
     dto: CerrarFondoDto,
     userId: string,
     actorRol?: Rol,
+    interno?: PasoDeUpdateFondo,
   ) {
     const fondo = (await this.findFondo(id)) as FondoRow;
     this.assertFondoVisible(fondo as unknown as FondoConDueno, actorRol);
-    this.assertCajaNoEsPropia(fondo, userId, actorRol);
+    if (!interno?.quienMueveYaRevisado) {
+      await this.assertCajaLaMueve(fondo, userId, actorRol);
+    }
     const datos = await this.datosDeCierre(fondo);
     if (!datos.puede_cerrar) {
       throw new ConflictException({
@@ -1890,10 +2101,13 @@ export class CajaChicaService {
     dto: ReabrirFondoDto,
     userId: string,
     actorRol?: Rol,
+    interno?: PasoDeUpdateFondo,
   ) {
     const fondo = (await this.findFondo(id)) as FondoRow;
     this.assertFondoVisible(fondo as unknown as FondoConDueno, actorRol);
-    this.assertCajaNoEsPropia(fondo, userId, actorRol);
+    if (!interno?.quienMueveYaRevisado) {
+      await this.assertCajaLaMueve(fondo, userId, actorRol);
+    }
     if ((fondo as { activo?: unknown }).activo === true) {
       throw new ConflictException({
         message: 'Esta caja ya está abierta.',
@@ -1946,7 +2160,7 @@ export class CajaChicaService {
   ) {
     const fondo = (await this.findFondo(fondoId)) as { moneda: MonedaCaja }; // 404 si no existe
     this.assertFondoVisible(fondo as unknown as FondoConDueno, actorRol);
-    this.assertCajaNoEsPropia(fondo, userId, actorRol);
+    await this.assertCajaLaMueve(fondo, userId, actorRol);
     // Una caja CERRADA no se mueve (23-dic-2026, invariante 155).
     this.assertCajaAbierta(fondo);
 
@@ -2166,7 +2380,7 @@ export class CajaChicaService {
       (mov as { fondo_id: string }).fondo_id,
     );
     this.assertFondoVisible(fondoDelMov as unknown as FondoConDueno, actorRol);
-    this.assertCajaNoEsPropia(fondoDelMov, userId, actorRol);
+    await this.assertCajaLaMueve(fondoDelMov, userId, actorRol);
     // Una caja CERRADA no se mueve (23-dic-2026, invariante 155).
     this.assertCajaAbierta(fondoDelMov);
     // Un ESPEJO sigue a su origen: se corrige desde la reposición de la
@@ -2306,7 +2520,7 @@ export class CajaChicaService {
       (mov as { fondo_id: string }).fondo_id,
     );
     this.assertFondoVisible(fondoDelMov as unknown as FondoConDueno, actorRol);
-    this.assertCajaNoEsPropia(fondoDelMov, actorId, actorRol);
+    await this.assertCajaLaMueve(fondoDelMov, actorId, actorRol);
     // Una caja CERRADA no se mueve (23-dic-2026, invariante 155).
     this.assertCajaAbierta(fondoDelMov);
     // CIERRE DE MES (invariante 89): borrar un movimiento de un mes cerrado.

@@ -15054,8 +15054,9 @@ PartialType(CreateEscalaDto)`), así que son operación tanto como el
        fondo tiene `fondo_origen_id` **y** su rol no es DIRECCION. Sin actor o
        sin dueño conocidos ⇒ false (la veda nunca nace de un dato que falta).
        Mira el vínculo de HOY: una caja sin madre (la caja madre misma) se
-       mueve como siempre, y quien tiene caja fondeada sigue moviendo las de
-       OTROS con su rol de gestión.
+       mueve como siempre. (Hasta el 0.0.164 quien tenía caja fondeada seguía
+       moviendo las de OTROS con su rol de gestión: eso lo cerró la
+       invariante 158.)
      - **403 `CAJA_PROPIA_SOLO_CONSULTA`** (`MENSAJE_CAJA_PROPIA_SOLO_CONSULTA`)
        en TODA escritura del fondo y de sus movimientos, justo después de
        `assertFondoVisible` (`assertCajaNoEsPropia`): `updateFondo` (notas,
@@ -15088,6 +15089,78 @@ PartialType(CreateEscalaDto)`), así que son operación tanto como el
        Dirección; reabrir por «Abrir fondo»; la llave en detalle y lista) y
        `caja-chica.controller.caja-propia.spec.ts` (HTTP real: cada ruta pasa
        persona y rol, y el 403 llega con su `code`).
+
+158. **CAJA CHICA: UNA CAJA FONDEADA POR OTRA SOLO LA MUEVEN QUIEN LA FONDEA
+     Y DIRECCIÓN (30-dic-2026, API 0.0.165, SIN migración; pyservices no
+     cambia).** Decisión de Dirección al preguntarle por el hueco que dejó la
+     157 («¿restrinjo para que solo la dueña de la caja madre y Dirección
+     muevan las cajas que fondea?»): «restringe para que solo la caja madre y
+     dirección muevan». Hasta el 0.0.164 cualquier persona de Administración o
+     Facturación movía la caja de un piloto o de una compañera con tal de que
+     no fuera la suya.
+     - **Regla (fuente única, PURA:
+       `common/roles.util.ts#cajaFondeadaSoloConsulta(actorId, actorRol,
+       fondo, madreUsuarioId)`)**: la caja tiene `fondo_origen_id` **y** se
+       sabe quién pregunta y con qué rol **y** el rol no es DIRECCION **y**
+       quien pregunta NO es el dueño de la caja madre (`usuario_id` del fondo
+       al que apunta `fondo_origen_id`). `cajaSoloConsulta` = la 157 **o**
+       esta. Decisiones de diseño, todas con spec:
+       - **Solo la madre DIRECTA del vínculo de HOY** (no la cadena): si la
+         caja A fondea a B y B a C, a C la mueve el dueño de B.
+       - **Una caja que nadie fondea no cambia**: la caja madre misma y
+         cualquier caja suelta las sigue moviendo cualquier persona de
+         gestión (no se pidió; queda preguntado a Dirección).
+       - **Madre desconocida ⇒ solo Dirección** (`madreUsuarioId` null o
+         undefined: la fila de la madre ya no existe). Llamada con `null`
+         responde además «¿hace falta leer a la madre?», y así el dueño de la
+         madre solo se lee cuando de eso depende la respuesta.
+       - **Sin rol no aplica** (misma convención que `rolVeFondo`: una
+         llamada sin rol es interna, del propio servicio). El controller
+         pasa persona y rol en TODAS las rutas
+         (`caja-chica.controller.caja-propia.spec.ts` lo congela). La 157 sí
+         aplica sin rol, como antes.
+     - **403 `CAJA_FONDEADA_SOLO_CONSULTA`**, mensaje de
+       `mensajeCajaFondeadaSoloConsulta(nombre)`: «Esta caja la fondea la caja
+       de X: solo X y Dirección la mueven. Tú solo la consultas.» (sin nombre:
+       «…la fondea otra caja: solo quien la fondea y Dirección…»). Sale de
+       `CajaChicaService.assertCajaLaMueve` (async: primero la 157, luego
+       esta), que reemplaza a `assertCajaNoEsPropia` en las MISMAS diez
+       escrituras de la 157: `updateFondo` (vía `assertFondoIdGestionable`:
+       notas, moneda, monto, cerrar/reabrir y **el vínculo** — quien no la
+       fondea tampoco la desvincula para después moverla), `cambiarMontoFondo`,
+       `cerrarFondo`, `reabrirFondo` (también por «Abrir fondo» de una caja
+       cerrada), `createMovimiento`, `updateMovimiento` y `removeMovimiento`.
+       Una ruta de escritura NUEVA del módulo tiene que llamarla.
+     - **`updateFondo` decide «quién mueve» UNA vez, con la caja como estaba
+       antes del guardado**: sus pasos encadenados (`reabrirFondo`,
+       `cambiarMontoFondo`, `cerrarFondo`) reciben `YA_REVISADO` (5.º
+       parámetro interno `PasoDeUpdateFondo`) y no vuelven a preguntar. Sin
+       eso, un PATCH que cambia el vínculo Y el monto escribía el vínculo y
+       respondía 403 en el monto (la caja ya la fondeaba otra persona): un
+       guardado a medias. NUNCA pasar `YA_REVISADO` desde fuera de
+       `updateFondo`.
+     - **Las LECTURAS no cambian** (detalle, lista, vista previa del cierre,
+       los dos Excel) y los ESPEJOS tampoco (`insertarEspejo`, por dentro).
+     - **ADITIVO `caja_solo_consulta: boolean`** = «quien pregunta NO mueve
+       esta caja» (157 o 158), la MISMA decisión del 403: última llave de
+       `GET fondos/:id` (`soloConsultaDe`), en cada fila de `GET fondos`
+       (`duenosDeMadres` + `llaveSoloConsulta`: los dueños salen de las filas
+       ya leídas y solo se consulta de más por las madres que no vinieron en
+       la página) y en cada elemento de `cajas_fondeadas` del detalle de una
+       caja madre (para que el panel sepa si ofrece «Cambiar fondo» y la
+       reposición a esa caja). Solo viaja cuando se sabe quién pregunta; si
+       la lectura de la madre falla, la llave NO viaja (warn) en vez de
+       afirmar algo. `caja_propia_solo_consulta` conserva su significado
+       (el panel previo la sigue leyendo).
+     - `/caja-chica/me` y la app no cambian: la app nunca movió la caja.
+     - Specs: `common/roles.util.spec.ts` (la tabla de la regla y los dos
+       mensajes), `caja-chica.service.caja-propia.spec.ts` (las 10 escrituras
+       rechazadas sin escribir nada para Administración con caja, Facturación
+       con caja y Administración sin caja; reabrir; madre que ya no existe;
+       Dirección; vínculo + monto en un guardado; desvincular; llamada sin
+       rol; la llave en detalle, en `cajas_fondeadas` y en la lista sin
+       lecturas de más) y `caja-chica.controller.caja-propia.spec.ts` (el 403
+       llega con su `code` y su mensaje).
 
 ## Convenciones NestJS
 
@@ -15830,6 +15903,17 @@ mantenimientos, errores, huerfanos_borrados, desde, hasta, nota}`; nunca
   `lib/admin/facturas-emitidas.ts` (lectura, formulario y aviso ámbar).
 
 ## Migraciones y despliegue
+
+- **DESPLIEGUE DEL 0.0.165 (30-dic-2026; invariante 158, una caja fondeada
+  por otra solo la mueven quien la fondea y Dirección).** Sin migración;
+  pyservices no cambia. Orden: API ⇒ panel (el panel nuevo lee
+  `caja_solo_consulta`; con un API previo cae a `caja_propia_solo_consulta`,
+  y el panel previo con el API nuevo enseña controles que responden 403 con
+  su mensaje hasta que se despliegue). `GET /v1/version` = 0.0.165. Ningún
+  número se mueve. Lo que cambia: Administración y Facturación ya no mueven
+  las cajas que fondea otra persona (403 `CAJA_FONDEADA_SOLO_CONSULTA`);
+  las mueven quien las fondea y Dirección. La caja madre y las cajas que
+  nadie fondea siguen igual.
 
 - **DESPLIEGUE DEL 0.0.164 (28-dic-2026; invariante 157, la caja propia
   fondeada por otra es de solo consulta).** Sin migración; pyservices no
