@@ -426,6 +426,22 @@ export function mensajeCajaAjenaSoloConsulta(
     : `Esta caja es de ${nombre} y ninguna caja la fondea: solo Dirección la mueve. Tú solo la consultas.`;
 }
 
+// Colgar una caja de otra también mueve la caja DESTINO (su cuenta cambia y,
+// con el retroactivo, recibe los espejos de lo ya repuesto): un vínculo nuevo
+// solo lo pone quien mueve esa caja destino, o Dirección (API 0.0.167).
+
+export const CODIGO_CAJA_DESTINO_SOLO_CONSULTA = 'CAJA_DESTINO_SOLO_CONSULTA';
+
+/** Texto del 403 al querer fondear una caja desde otra que el actor no mueve. */
+export function mensajeCajaDestinoSoloConsulta(
+  nombreDueno?: string | null,
+): string {
+  const nombre = typeof nombreDueno === 'string' ? nombreDueno.trim() : '';
+  return nombre
+    ? `Para fondear esta caja desde la caja de ${nombre} hay que poder mover la caja de ${nombre}, y tú solo la consultas. Pídeselo a quien la mueve o a Dirección.`
+    : 'Para fondear esta caja desde otra hay que poder mover esa otra caja, y tú solo la consultas. Pídeselo a quien la mueve o a Dirección.';
+}
+
 // ===== Usuarios =====
 
 /** Solo Dirección da (o quita) el rol de Dirección. */

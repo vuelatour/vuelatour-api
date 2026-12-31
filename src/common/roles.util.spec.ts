@@ -5,6 +5,7 @@ import {
   CATEGORIA_GASTOS_PERSONALES,
   CATEGORIA_NOMINA,
   CODIGO_CAJA_AJENA_SOLO_CONSULTA,
+  CODIGO_CAJA_DESTINO_SOLO_CONSULTA,
   CODIGO_CAJA_FONDEADA_SOLO_CONSULTA,
   CODIGO_CAJA_PROPIA_SOLO_CONSULTA,
   CODIGO_CAJA_SOLO_DIRECCION,
@@ -41,6 +42,7 @@ import {
   finanzasParaRol,
   fondoEsDeDireccion,
   mensajeCajaAjenaSoloConsulta,
+  mensajeCajaDestinoSoloConsulta,
   mensajeCajaFondeadaSoloConsulta,
   mensajeCategoriaVedada,
   rolAdmiteAccesoPorPersona,
@@ -563,6 +565,19 @@ describe('roles.util — Dirección y Administración', () => {
       for (const sinNombre of [null, undefined, '', '   ']) {
         expect(mensajeCajaAjenaSoloConsulta(sinNombre, true)).toBe(
           'Esta caja es de otra persona y ninguna caja la fondea: solo quien la tiene a su nombre y Dirección la mueven. Tú solo la consultas.',
+        );
+      }
+    });
+    it('colgarla de una caja que no mueves: código y texto del 403, con el dueño de la caja destino', () => {
+      expect(CODIGO_CAJA_DESTINO_SOLO_CONSULTA).toBe(
+        'CAJA_DESTINO_SOLO_CONSULTA',
+      );
+      expect(mensajeCajaDestinoSoloConsulta('Encargada de caja')).toBe(
+        'Para fondear esta caja desde la caja de Encargada de caja hay que poder mover la caja de Encargada de caja, y tú solo la consultas. Pídeselo a quien la mueve o a Dirección.',
+      );
+      for (const sinNombre of [null, undefined, '', '   ']) {
+        expect(mensajeCajaDestinoSoloConsulta(sinNombre)).toBe(
+          'Para fondear esta caja desde otra hay que poder mover esa otra caja, y tú solo la consultas. Pídeselo a quien la mueve o a Dirección.',
         );
       }
     });

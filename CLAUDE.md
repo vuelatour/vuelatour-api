@@ -15213,6 +15213,26 @@ PartialType(CreateEscalaDto)`), así que son operación tanto como el
        mira con `rolVeFondo`); colgarla de sí misma; y mover de madre una
        caja que YA fondea alguien (esa sigue siendo de quien la fondea, 158).
        Decisión mía, por confirmar con Dirección.
+     - **COLGAR UNA CAJA DE OTRA TAMBIÉN MUEVE LA CAJA DESTINO (API 0.0.167,
+       mismo día; `assertMueveCajaDestino`, 403
+       `CAJA_DESTINO_SOLO_CONSULTA`)**. Al revisar la salida de arriba salió
+       el hueco simétrico: quien movía una caja (la suya suelta, o una que
+       fondea) podía colgarla de la caja madre de OTRA persona, y eso le
+       cambia las cuentas a esa caja («cajas que fondea», «debe estar en mi
+       caja») y, con `retroactivo`, le escribe los espejos de lo ya repuesto:
+       mover la caja madre sin ser su dueña, justo lo que esta invariante
+       cierra. Regla: un vínculo NUEVO solo lo pone quien mueve la caja
+       destino, o Dirección. Va en `assertFondoIdGestionable` DESPUÉS de la
+       regla de la caja que se cuelga (primero se contesta por esa). No
+       pregunta por el destino cuando el vínculo no cambia (repetir el que ya
+       tiene para volver a pasar el retroactivo: lo decide quien ya mueve la
+       caja), ni al quitarlo (`null`), ni sin rol (llamada interna). La caja
+       de Dirección como destino responde `CAJA_SOLO_DIRECCION`, igual que al
+       leerla (antes un ADMIN que supiera su id podía colgarle una caja:
+       hueco de la invariante 122 que se cierra de paso). Consecuencia a
+       saber: quien tiene una caja suelta ya no la cuelga por su cuenta de la
+       caja madre; la cuelga quien mueve la caja madre («colgarla de tu
+       caja») o Dirección. Decisión mía, por confirmar con Dirección.
      - **Abrir una caja nueva (`POST fondos`) NO cambió**: cualquier persona
        de gestión la abre (no se pidió; queda preguntado a Dirección). Una
        vez abierta, sin vínculo, ya solo la mueven su dueño y Dirección, o
@@ -15235,9 +15255,11 @@ PartialType(CreateEscalaDto)`), así que son operación tanto como el
        Facturación con caja y Administración sin caja; la caja suelta de un
        piloto ni con la dueña de la caja madre; reabrir; Dirección; llamada
        sin rol; «colgarla de tu caja» con y sin `retroactivo`, solo el
-       vínculo, destinos que no pasan y caja ya fondeada; la llave en
-       detalle y lista) y `caja-chica.controller.caja-propia.spec.ts` (el
-       403 con su `code`).
+       vínculo, destinos que no pasan y caja ya fondeada; el destino que no
+       se mueve: caja suelta propia hacia la caja madre ajena, caja fondeada
+       hacia una caja suelta ajena, caja de Dirección, cadena con el vínculo
+       repetido, Dirección y llamada sin rol; la llave en detalle y lista) y
+       `caja-chica.controller.caja-propia.spec.ts` (el 403 con su `code`).
 
 ## Convenciones NestJS
 
@@ -15980,6 +16002,13 @@ mantenimientos, errores, huerfanos_borrados, desde, hasta, nota}`; nunca
   `lib/admin/facturas-emitidas.ts` (lectura, formulario y aviso ámbar).
 
 ## Migraciones y despliegue
+
+- **DESPLIEGUE DEL 0.0.167 (30-dic-2026; invariante 159, colgar una caja de
+  otra también mueve la caja destino).** Sin migración; pyservices no
+  cambia. Orden: API ⇒ panel (el panel nuevo solo ofrece como caja madre las
+  cajas que quien pregunta mueve; el previo ofrece todas y el API contesta
+  403 `CAJA_DESTINO_SOLO_CONSULTA` con el motivo). `GET /v1/version` =
+  0.0.167. Ningún número se mueve.
 
 - **DESPLIEGUE DEL 0.0.166 (30-dic-2026; invariante 159, una caja que nadie
   fondea solo la mueven su dueño y Dirección).** Sin migración; pyservices

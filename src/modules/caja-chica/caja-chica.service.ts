@@ -13,6 +13,7 @@ import { SupabaseService } from '../supabase/supabase.service';
 import type { Rol } from '../../common/types/auth.types';
 import {
   CODIGO_CAJA_AJENA_SOLO_CONSULTA,
+  CODIGO_CAJA_DESTINO_SOLO_CONSULTA,
   CODIGO_CAJA_FONDEADA_SOLO_CONSULTA,
   CODIGO_CAJA_PROPIA_SOLO_CONSULTA,
   CODIGO_CAJA_SOLO_DIRECCION,
@@ -25,6 +26,7 @@ import {
   esAdministracion,
   esDireccion,
   mensajeCajaAjenaSoloConsulta,
+  mensajeCajaDestinoSoloConsulta,
   mensajeCajaFondeadaSoloConsulta,
   rolMueveCajas,
   rolVeFondo,
@@ -937,6 +939,37 @@ export class CajaChicaService {
   }
 
   /**
+   * COLGAR UNA CAJA DE OTRA TAMBIÉN MUEVE LA CAJA DESTINO (invariante 159):
+   * el vínculo cambia las cuentas de la caja que fondea y, con
+   * `retroactivo`, le escribe los espejos de lo ya repuesto. Por eso un
+   * vínculo NUEVO solo lo pone quien mueve la caja destino (o Dirección):
+   * nadie cuelga una caja de la caja madre de otra persona, ni la suya.
+   * Repetir el vínculo que ya tiene (para volver a pasar el retroactivo) no
+   * pregunta por el destino: lo decide quien ya mueve la caja. La caja de
+   * Dirección como destino responde lo mismo que al leerla (invariante 122).
+   */
+  private async assertMueveCajaDestino(
+    fondo: unknown,
+    destinoId: string,
+    actorId?: string | null,
+    actorRol?: Rol,
+  ): Promise<void> {
+    if (!actorRol || esDireccion(actorRol)) return;
+    const f = fondo as { id?: unknown; fondo_origen_id?: unknown };
+    // Sin cambio de vínculo, o contra sí misma (400 de `validarVinculo`).
+    if (destinoId === f.fondo_origen_id || destinoId === f.id) return;
+    const destino = await this.findFondo(destinoId);
+    this.assertFondoVisible(destino as unknown as FondoConDueno, actorRol);
+    if (await this.mueveLaCaja(destino, actorId, actorRol)) return;
+    throw new ForbiddenException({
+      message: mensajeCajaDestinoSoloConsulta(
+        nombreEmbed((destino as { usuario?: unknown }).usuario),
+      ),
+      error: CODIGO_CAJA_DESTINO_SOLO_CONSULTA,
+    });
+  }
+
+  /**
    * ESCRITURAS: las vedas (invariantes 122, 157, 158 y 159) a partir del id
    * del fondo. Ninguna aplica a Dirección, que no paga la lectura. `dto` solo
    * lo pasa el PATCH del fondo: decide si el guardado es «colgarla de tu
@@ -955,6 +988,14 @@ export class CajaChicaService {
       return;
     }
     await this.assertCajaLaMueve(fondo, actorId, actorRol);
+    if (typeof dto?.fondo_origen_id === 'string') {
+      await this.assertMueveCajaDestino(
+        fondo,
+        dto.fondo_origen_id,
+        actorId,
+        actorRol,
+      );
+    }
   }
 
   async findFondo(id: string) {
