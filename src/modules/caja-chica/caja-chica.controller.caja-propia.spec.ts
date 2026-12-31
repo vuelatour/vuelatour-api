@@ -16,9 +16,11 @@ import type { NextFunction, Request, Response } from 'express';
 import request from 'supertest';
 import { AllExceptionsFilter } from '../../common/filters/all-exceptions.filter';
 import {
+  CODIGO_CAJA_AJENA_SOLO_CONSULTA,
   CODIGO_CAJA_FONDEADA_SOLO_CONSULTA,
   CODIGO_CAJA_PROPIA_SOLO_CONSULTA,
   MENSAJE_CAJA_PROPIA_SOLO_CONSULTA,
+  mensajeCajaAjenaSoloConsulta,
   mensajeCajaFondeadaSoloConsulta,
 } from '../../common/roles.util';
 import { Rol } from '../../common/types/auth.types';
@@ -202,6 +204,25 @@ describe('CajaChicaController — quién pregunta viaja al servicio', () => {
     expect(res.status).toBe(403);
     expect(res.body).toMatchObject({
       code: CODIGO_CAJA_FONDEADA_SOLO_CONSULTA,
+      message: mensaje,
+    });
+    expect(mensaje).toContain('Encargada de caja');
+  });
+
+  it('el 403 CAJA_AJENA_SOLO_CONSULTA llega con su code y dice de quién es la caja', async () => {
+    const mensaje = mensajeCajaAjenaSoloConsulta('Encargada de caja', true);
+    svc.createMovimiento.mockRejectedValue(
+      new ForbiddenException({
+        message: mensaje,
+        error: CODIGO_CAJA_AJENA_SOLO_CONSULTA,
+      }),
+    );
+    const res = await request(http())
+      .post(`/v1/caja-chica/fondos/${FONDO}/movimientos`)
+      .send({ tipo: 'REPOSICION', monto: 500, fecha: '2026-12-30' });
+    expect(res.status).toBe(403);
+    expect(res.body).toMatchObject({
+      code: CODIGO_CAJA_AJENA_SOLO_CONSULTA,
       message: mensaje,
     });
     expect(mensaje).toContain('Encargada de caja');

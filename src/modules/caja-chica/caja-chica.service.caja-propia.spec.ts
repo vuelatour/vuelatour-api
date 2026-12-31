@@ -2,10 +2,12 @@ import { CajaChicaService } from './caja-chica.service';
 import type { SupabaseService } from '../supabase/supabase.service';
 import { Rol } from '../../common/types/auth.types';
 import {
+  CODIGO_CAJA_AJENA_SOLO_CONSULTA,
   CODIGO_CAJA_FONDEADA_SOLO_CONSULTA,
   CODIGO_CAJA_PROPIA_SOLO_CONSULTA,
   CODIGO_CAJA_SOLO_DIRECCION,
   MENSAJE_CAJA_PROPIA_SOLO_CONSULTA,
+  mensajeCajaAjenaSoloConsulta,
   mensajeCajaFondeadaSoloConsulta,
 } from '../../common/roles.util';
 import { hoyCancun } from '../../common/fecha-cancun.util';
@@ -36,8 +38,14 @@ jest.mock('../../common/por-pagar-disponible.util', () => ({
  * SOLO QUIEN LA FONDEA Y DIRECCIÓN LA MUEVEN (30-dic-2026, invariante 158).
  * Decisión de Dirección: «restringe para que solo la caja madre y dirección
  * muevan». El resto de la oficina recibe 403 `CAJA_FONDEADA_SOLO_CONSULTA`
- * en toda escritura de una caja que fondea otra; una caja que nadie fondea
- * (la caja madre misma) se mueve como siempre.
+ * en toda escritura de una caja que fondea otra.
+ *
+ * LA CAJA QUE NADIE FONDEA LA MUEVEN SU DUEÑO Y DIRECCIÓN (30-dic-2026,
+ * invariante 159). Decisión de Dirección: «sí, restringe también la caja
+ * madre y las cajas sin madre». El resto de la oficina recibe 403
+ * `CAJA_AJENA_SOLO_CONSULTA`. Única salida: quien mueve una caja puede
+ * colgar de ESA caja una caja suelta (solo el vínculo, nada más en el mismo
+ * guardado); desde ahí la mueve como quien la fondea.
  */
 type Row = Record<string, unknown>;
 type Tablas = Record<string, Row[]>;
@@ -616,6 +624,278 @@ describe('CajaChicaService — la caja propia fondeada por otra es de solo consu
     });
   });
 
+  describe('una caja que nadie fondea solo la mueven su dueño y Dirección (403 CAJA_AJENA_SOLO_CONSULTA)', () => {
+    const F_SUELTA = 'f-suelta';
+    const U_PILOTO = 'u-piloto';
+    const DE_LA_MADRE = mensajeCajaAjenaSoloConsulta('Encargada de caja', true);
+    const DEL_PILOTO = mensajeCajaAjenaSoloConsulta('Piloto Ejemplo', false);
+
+    // La caja suelta de un piloto: nadie la fondea y su dueño no mueve cajas.
+    const conCajaSuelta = (extra: Row = {}) => {
+      const s = servicio();
+      const uPiloto = usuario(U_PILOTO, 'Piloto Ejemplo');
+      s.db.usuario.push(uPiloto);
+      s.db.caja_chica_fondo.push(
+        fondo(F_SUELTA, uPiloto, 'PILOTO', 2000, {
+          fondo_origen_id: null,
+          ...extra,
+        }),
+      );
+      s.db.caja_chica_movimiento.push(
+        mov('r-suelta', F_SUELTA, 'REPOSICION', 2000),
+      );
+      const suelta = () =>
+        s.db.caja_chica_fondo.find((f) => f.id === F_SUELTA)!;
+      return { ...s, suelta };
+    };
+
+    it.each([
+      ['Administración, con caja propia', U_OFICINA, Rol.ADMIN],
+      ['Facturación, con caja propia', U_FACTURACION, Rol.FACTURACION],
+      ['Administración, sin caja', U_SIN_CAJA, Rol.ADMIN],
+    ])(
+      '%s: ninguna escritura pasa en la caja madre y no se escribe nada',
+      async (_nombre, actor, rol) => {
+        const { svc, ops, db } = servicio();
+        const antes = JSON.stringify(db);
+        for (const [que, intento] of intentos(
+          svc,
+          F_MADRE,
+          'r-madre',
+          actor,
+          rol,
+        )) {
+          const r = await resultado(intento);
+          expect([que, r.status, r.error]).toEqual([
+            que,
+            403,
+            CODIGO_CAJA_AJENA_SOLO_CONSULTA,
+          ]);
+          // El mensaje dice de quién es y quién sí la mueve.
+          expect(r.message).toBe(DE_LA_MADRE);
+        }
+        expect(escrituras(ops)).toEqual([]);
+        expect(JSON.stringify(db)).toBe(antes);
+      },
+    );
+
+    it('la caja suelta de un piloto: ni quien tiene la caja madre la mueve, y el texto no promete que el piloto pueda', async () => {
+      const { svc, ops, db } = conCajaSuelta();
+      const antes = JSON.stringify(db);
+      for (const [que, intento] of intentos(
+        svc,
+        F_SUELTA,
+        'r-suelta',
+        U_MADRE,
+        Rol.ADMIN,
+      )) {
+        const r = await resultado(intento);
+        expect([que, r.status, r.error, r.message]).toEqual([
+          que,
+          403,
+          CODIGO_CAJA_AJENA_SOLO_CONSULTA,
+          DEL_PILOTO,
+        ]);
+      }
+      expect(escrituras(ops)).toEqual([]);
+      expect(JSON.stringify(db)).toBe(antes);
+    });
+
+    it('tampoco reabre la caja suelta cerrada de otra persona: ni con «Reabrir» ni abriéndole un fondo', async () => {
+      const { svc, suelta } = conCajaSuelta({ activo: false });
+      const reabrir = await resultado(
+        svc.reabrirFondo(F_SUELTA, {}, U_MADRE, Rol.ADMIN),
+      );
+      expect([reabrir.status, reabrir.error]).toEqual([
+        403,
+        CODIGO_CAJA_AJENA_SOLO_CONSULTA,
+      ]);
+      const abrir = await resultado(
+        svc.createFondo(
+          { usuario_id: U_PILOTO, monto_fondo: 2000 },
+          U_OFICINA,
+          Rol.ADMIN,
+        ),
+      );
+      expect([abrir.status, abrir.error]).toEqual([
+        403,
+        CODIGO_CAJA_AJENA_SOLO_CONSULTA,
+      ]);
+      expect(suelta().activo).toBe(false);
+    });
+
+    it('Dirección mueve la caja madre y la caja suelta', async () => {
+      const { svc, db, suelta } = conCajaSuelta();
+      await svc.updateFondo(
+        F_MADRE,
+        { notas: 'de dirección' },
+        U_DIRECCION,
+        Rol.DIRECCION,
+      );
+      await svc.createMovimiento(
+        F_SUELTA,
+        reposicion(250),
+        U_DIRECCION,
+        Rol.DIRECCION,
+      );
+      await svc.cambiarMontoFondo(
+        F_SUELTA,
+        { monto_fondo: 3000 },
+        U_DIRECCION,
+        Rol.DIRECCION,
+      );
+      expect(db.caja_chica_fondo.find((f) => f.id === F_MADRE)!.notas).toBe(
+        'de dirección',
+      );
+      expect(Number(suelta().monto_fondo)).toBe(3000);
+      expect(
+        movsDe(db, F_SUELTA).some(
+          (m) => m.tipo === 'REPOSICION' && Number(m.monto) === 250,
+        ),
+      ).toBe(true);
+    });
+
+    it('una llamada interna (sin rol) no lleva la veda', async () => {
+      const { svc, db } = servicio();
+      await svc.updateFondo(F_MADRE, { notas: 'interna' }, U_OFICINA);
+      expect(db.caja_chica_fondo.find((f) => f.id === F_MADRE)!.notas).toBe(
+        'interna',
+      );
+    });
+
+    describe('«colgarla de tu caja»: la única salida', () => {
+      it('quien tiene la caja madre cuelga de la suya una caja suelta, y desde ahí la mueve como quien la fondea', async () => {
+        const { svc, db, suelta } = conCajaSuelta();
+        await svc.updateFondo(
+          F_SUELTA,
+          { fondo_origen_id: F_MADRE },
+          U_MADRE,
+          Rol.ADMIN,
+        );
+        expect(suelta().fondo_origen_id).toBe(F_MADRE);
+        // Solo el vínculo: el fondeo de antes no se toca sin pedirlo.
+        expect(
+          movsDe(db, F_MADRE).some((m) => m.espejo_de_id === 'r-suelta'),
+        ).toBe(false);
+        const creado = (await svc.createMovimiento(
+          F_SUELTA,
+          reposicion(300),
+          U_MADRE,
+          Rol.ADMIN,
+        )) as { id: string };
+        const espejo = movsDe(db, F_MADRE).find(
+          (m) => m.espejo_de_id === creado.id,
+        )!;
+        expect([espejo.tipo, Number(espejo.monto)]).toEqual(['REINTEGRO', 300]);
+        await svc.cambiarMontoFondo(
+          F_SUELTA,
+          { monto_fondo: 2500 },
+          U_MADRE,
+          Rol.ADMIN,
+        );
+        expect(Number(suelta().monto_fondo)).toBe(2500);
+        // El resto de la oficina sigue sin moverla: ahora por quien la fondea.
+        const otra = await resultado(
+          svc.updateFondo(F_SUELTA, { notas: 'x' }, U_OFICINA, Rol.ADMIN),
+        );
+        expect([otra.status, otra.error]).toEqual([
+          403,
+          CODIGO_CAJA_FONDEADA_SOLO_CONSULTA,
+        ]);
+      });
+
+      it('con «descontar también lo ya registrado» el fondeo de antes cae en la caja madre', async () => {
+        const { svc, db, suelta } = conCajaSuelta();
+        await svc.updateFondo(
+          F_SUELTA,
+          { fondo_origen_id: F_MADRE, retroactivo: true },
+          U_MADRE,
+          Rol.ADMIN,
+        );
+        expect(suelta().fondo_origen_id).toBe(F_MADRE);
+        const espejo = movsDe(db, F_MADRE).find(
+          (m) => m.espejo_de_id === 'r-suelta',
+        )!;
+        expect([espejo.tipo, Number(espejo.monto)]).toEqual([
+          'REINTEGRO',
+          2000,
+        ]);
+      });
+
+      it('es SOLO el vínculo: con monto, notas o cierre en el mismo guardado no pasa nada', async () => {
+        const { svc, ops, db } = conCajaSuelta();
+        const antes = JSON.stringify(db);
+        for (const dto of [
+          { fondo_origen_id: F_MADRE, monto_fondo: 9000 },
+          { fondo_origen_id: F_MADRE, notas: 'x' },
+          { fondo_origen_id: F_MADRE, activo: false },
+          { fondo_origen_id: F_MADRE, es_acumulada: true },
+        ]) {
+          const r = await resultado(
+            svc.updateFondo(F_SUELTA, dto, U_MADRE, Rol.ADMIN),
+          );
+          expect([Object.keys(dto)[1], r.status, r.error]).toEqual([
+            Object.keys(dto)[1],
+            403,
+            CODIGO_CAJA_AJENA_SOLO_CONSULTA,
+          ]);
+        }
+        expect(escrituras(ops)).toEqual([]);
+        expect(JSON.stringify(db)).toBe(antes);
+      });
+
+      it('no la cuelga quien no mueve la caja destino, ni de la caja de Dirección', async () => {
+        const { svc, ops, db } = conCajaSuelta();
+        const antes = JSON.stringify(db);
+        for (const [caso, destino, actor, rol] of [
+          // De su propia caja, que fondea otra: no la mueve.
+          ['de su caja fondeada', F_OFICINA, U_OFICINA, Rol.ADMIN],
+          // De la caja madre sin ser su dueña.
+          ['de la caja madre ajena', F_MADRE, U_OFICINA, Rol.ADMIN],
+          ['sin caja', F_MADRE, U_SIN_CAJA, Rol.ADMIN],
+          ['Facturación', F_MADRE, U_FACTURACION, Rol.FACTURACION],
+          // La caja de Dirección no la toca Administración (invariante 122).
+          ['de la caja de Dirección', F_DIRECCION, U_MADRE, Rol.ADMIN],
+          // De sí misma.
+          ['de sí misma', F_SUELTA, U_MADRE, Rol.ADMIN],
+        ] as const) {
+          const r = await resultado(
+            svc.updateFondo(F_SUELTA, { fondo_origen_id: destino }, actor, rol),
+          );
+          expect([caso, r.status, r.error]).toEqual([
+            caso,
+            403,
+            CODIGO_CAJA_AJENA_SOLO_CONSULTA,
+          ]);
+        }
+        expect(escrituras(ops)).toEqual([]);
+        expect(JSON.stringify(db)).toBe(antes);
+      });
+
+      it('la salida es para la caja SUELTA: una que ya fondea otra sigue siendo de quien la fondea', async () => {
+        const { svc, db } = servicio();
+        // Alguien de oficina sin caja no se lleva la caja de un compañero a
+        // la caja madre de otra persona ni a ninguna otra.
+        const r = await resultado(
+          svc.updateFondo(
+            F_FACTURACION,
+            { fondo_origen_id: F_OFICINA },
+            U_OFICINA,
+            Rol.ADMIN,
+          ),
+        );
+        expect([r.status, r.error]).toEqual([
+          403,
+          CODIGO_CAJA_FONDEADA_SOLO_CONSULTA,
+        ]);
+        expect(
+          db.caja_chica_fondo.find((f) => f.id === F_FACTURACION)!
+            .fondo_origen_id,
+        ).toBe(F_MADRE);
+      });
+    });
+  });
+
   describe('quién SÍ la mueve', () => {
     it('quien se la fondea registra la reposición y su espejo cae en la caja madre', async () => {
       const { svc, db } = servicio();
@@ -677,13 +957,25 @@ describe('CajaChicaService — la caja propia fondeada por otra es de solo consu
       );
     });
 
-    it('la caja madre también la mueve otra persona de gestión: la regla es solo de las cajas fondeadas', async () => {
+    it('la caja madre ya NO la mueve otra persona de gestión (invariante 159): solo su dueña y Dirección', async () => {
       const { svc, db } = servicio();
+      const r = await resultado(
+        svc.createMovimiento(F_MADRE, reposicion(300), U_OFICINA, Rol.ADMIN),
+      );
+      expect([r.status, r.error]).toEqual([
+        403,
+        CODIGO_CAJA_AJENA_SOLO_CONSULTA,
+      ]);
+      expect(
+        movsDe(db, F_MADRE).some(
+          (m) => m.tipo === 'REPOSICION' && Number(m.monto) === 300,
+        ),
+      ).toBe(false);
       await svc.createMovimiento(
         F_MADRE,
         reposicion(300),
-        U_OFICINA,
-        Rol.ADMIN,
+        U_DIRECCION,
+        Rol.DIRECCION,
       );
       expect(
         movsDe(db, F_MADRE).some(
@@ -861,9 +1153,13 @@ describe('CajaChicaService — la caja propia fondeada por otra es de solo consu
       expect(await flag(F_OFICINA, Rol.ADMIN, U_OFICINA)).toBe(true);
       expect(await flag(F_OFICINA, Rol.FACTURACION, U_FACTURACION)).toBe(true);
       expect(await flag(F_OFICINA, Rol.ADMIN, U_SIN_CAJA)).toBe(true);
-      // La caja madre no la fondea nadie: no cambia.
+      // La caja madre no la fondea nadie: la mueven su dueña y Dirección; el
+      // resto de la oficina solo la consulta (invariante 159).
       expect(await flag(F_MADRE, Rol.ADMIN, U_MADRE)).toBe(false);
-      expect(await flag(F_MADRE, Rol.ADMIN, U_OFICINA)).toBe(false);
+      expect(await flag(F_MADRE, Rol.DIRECCION, U_DIRECCION)).toBe(false);
+      expect(await flag(F_MADRE, Rol.ADMIN, U_OFICINA)).toBe(true);
+      expect(await flag(F_MADRE, Rol.FACTURACION, U_FACTURACION)).toBe(true);
+      expect(await flag(F_MADRE, Rol.ADMIN, U_SIN_CAJA)).toBe(true);
       // Sin saber quién pregunta, la llave no viaja.
       const sinActor = await svc.getFondoDetail(F_OFICINA, Rol.ADMIN);
       expect('caja_solo_consulta' in (sinActor as object)).toBe(false);
@@ -905,18 +1201,19 @@ describe('CajaChicaService — la caja propia fondeada por otra es de solo consu
             data: Array<{ id: string; caja_solo_consulta?: boolean }>;
           }
         ).data.map((f) => [f.id, f.caja_solo_consulta]);
+      // La caja madre incluida: no es de quien pregunta (invariante 159).
       expect(await lista(Rol.ADMIN, U_OFICINA)).toEqual([
-        [F_MADRE, false],
+        [F_MADRE, true],
         [F_OFICINA, true],
         [F_FACTURACION, true],
       ]);
       expect(await lista(Rol.FACTURACION, U_FACTURACION)).toEqual([
-        [F_MADRE, false],
+        [F_MADRE, true],
         [F_OFICINA, true],
         [F_FACTURACION, true],
         [F_DIRECCION, true],
       ]);
-      // Quien las fondea y Dirección mueven todas.
+      // Quien las fondea (su caja madre incluida) y Dirección mueven todas.
       for (const [rol, actor] of [
         [Rol.ADMIN, U_MADRE],
         [Rol.DIRECCION, U_DIRECCION],

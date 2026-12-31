@@ -15107,9 +15107,10 @@ PartialType(CreateEscalaDto)`), así que son operación tanto como el
        esta. Decisiones de diseño, todas con spec:
        - **Solo la madre DIRECTA del vínculo de HOY** (no la cadena): si la
          caja A fondea a B y B a C, a C la mueve el dueño de B.
-       - **Una caja que nadie fondea no cambia**: la caja madre misma y
-         cualquier caja suelta las sigue moviendo cualquier persona de
-         gestión (no se pidió; queda preguntado a Dirección).
+       - **Una caja que nadie fondea no entra en ESTA regla**: hasta el
+         0.0.165 la caja madre misma y cualquier caja suelta las seguía
+         moviendo cualquier persona de gestión; Dirección lo cerró el mismo
+         día (invariante 159).
        - **Madre desconocida ⇒ solo Dirección** (`madreUsuarioId` null o
          undefined: la fila de la madre ya no existe). Llamada con `null`
          responde además «¿hace falta leer a la madre?», y así el dueño de la
@@ -15161,6 +15162,82 @@ PartialType(CreateEscalaDto)`), así que son operación tanto como el
        rol; la llave en detalle, en `cajas_fondeadas` y en la lista sin
        lecturas de más) y `caja-chica.controller.caja-propia.spec.ts` (el 403
        llega con su `code` y su mensaje).
+
+159. **CAJA CHICA: UNA CAJA QUE NADIE FONDEA SOLO LA MUEVEN SU DUEÑO Y
+     DIRECCIÓN (30-dic-2026, API 0.0.166, SIN migración; pyservices no
+     cambia).** Decisión de Dirección al preguntarle por lo que la 158 dejó
+     fuera («¿restrinjo también la caja madre y las cajas sin madre para que
+     solo su dueña y Dirección las muevan?»): «sí, restringe también la caja
+     madre y las cajas sin madre». Hasta el 0.0.165 cualquier persona de
+     Administración o Facturación movía la caja madre y las cajas sueltas (en
+     prod, una persona de oficina había registrado movimientos directos en la
+     caja madre). Con las tres reglas (157, 158 y 159) **toda caja tiene UNA
+     persona que la mueve además de Dirección**: quien la fondea si alguien
+     la fondea y, si no, su dueño.
+     - **Regla (fuente única, PURA:
+       `common/roles.util.ts#cajaAjenaSoloConsulta(actorId, actorRol,
+       fondo)`)**: la caja NO tiene `fondo_origen_id` **y** se sabe quién
+       pregunta y con qué rol **y** el rol no es DIRECCION **y** quien
+       pregunta no es el dueño de la caja (`usuario_id`). `cajaSoloConsulta`
+       = 157 **o** 158 **o** esta. Decisiones de diseño, todas con spec:
+       - **Sin dueño conocido ⇒ solo Dirección** (mismo criterio que la madre
+         que no se pudo leer en la 158).
+       - **Sin rol no aplica** (llamada interna), igual que la 158.
+       - **El dueño de una caja suelta que no mueve cajas** (un piloto, un
+         mecánico: el `@Roles` del controller no lo deja pasar) no cambia:
+         esa caja la mueve solo Dirección, y el texto del 403 no promete lo
+         contrario.
+     - **403 `CAJA_AJENA_SOLO_CONSULTA`**, mensaje de
+       `mensajeCajaAjenaSoloConsulta(nombre, duenoLaMueve)`: «Esta caja es de
+       X y ninguna caja la fondea: solo X y Dirección la mueven. Tú solo la
+       consultas.»; si el rol del dueño no mueve cajas (`rolMueveCajas`,
+       espejo de GESTION del controller más Dirección): «…solo Dirección la
+       mueve…»; sin nombre: «…es de otra persona… solo quien la tiene a su
+       nombre y Dirección…». Sale del MISMO `assertCajaLaMueve` (orden: 157,
+       159, 158), así que cubre las mismas diez escrituras sin tocar ninguna
+       ruta; nombre y rol del dueño salen del embed `usuario` de `FONDO_COLS`
+       (sin lecturas de más).
+     - **ÚNICA SALIDA, «COLGARLA DE TU CAJA»** (`esColgarDeSuCaja`, solo en
+       el PATCH del fondo vía `assertFondoIdGestionable(…, dto)`): quien
+       mueve la caja DESTINO puede ponerle ese destino como `fondo_origen_id`
+       a una caja suelta que no es suya, **solo si el guardado no trae nada
+       más** (el vínculo y, si acaso, `retroactivo`). Motivo: el alta de la
+       caja de un colaborador nace SIN vínculo (`CreateFondoDto` no lo
+       lleva) y se cuelga después desde Usuarios; sin esta salida la dueña
+       de la caja madre necesitaría a Dirección en cada alta, y en prod ella
+       venía moviendo la caja suelta de un piloto dado de baja. Desde que la
+       cuelga la mueve por la 158. Lo que NO abre (todo con spec): monto,
+       notas, `es_acumulada` o cierre en el mismo guardado; colgarla de una
+       caja que el actor no mueve (su propia caja fondeada, la caja madre de
+       otra persona); colgarla de la caja de Dirección (invariante 122, se
+       mira con `rolVeFondo`); colgarla de sí misma; y mover de madre una
+       caja que YA fondea alguien (esa sigue siendo de quien la fondea, 158).
+       Decisión mía, por confirmar con Dirección.
+     - **Abrir una caja nueva (`POST fondos`) NO cambió**: cualquier persona
+       de gestión la abre (no se pidió; queda preguntado a Dirección). Una
+       vez abierta, sin vínculo, ya solo la mueven su dueño y Dirección, o
+       quien la cuelgue de su caja. Reabrir una caja suelta cerrada de otra
+       persona por «Abrir fondo» sí pasa por la regla (403).
+     - **Las LECTURAS no cambian** y los ESPEJOS tampoco: los escribe
+       `insertarEspejo` por dentro, sin pasar por la regla, así que el
+       movimiento de una caja fondeada sigue dejando su espejo en la caja
+       que la fondea.
+     - **`caja_solo_consulta` incluye esta regla** (misma llave, mismos tres
+       lugares): `true` también para una caja que nadie fondea y no es de
+       quien pregunta. El panel distingue el motivo con `fondo_origen_id`
+       (con vínculo = la fondea otra; sin vínculo = es de otra persona). La
+       llave NO dice si quien pregunta puede colgarla de su caja: el panel
+       lo deduce de las cajas de la lista que sí mueve
+       (`caja_solo_consulta === false`).
+     - Specs: `common/roles.util.spec.ts` (tabla de la regla, `rolMueveCajas`
+       y los tres textos), `caja-chica.service.caja-propia.spec.ts` (las 10
+       escrituras rechazadas en la caja madre para Administración con caja,
+       Facturación con caja y Administración sin caja; la caja suelta de un
+       piloto ni con la dueña de la caja madre; reabrir; Dirección; llamada
+       sin rol; «colgarla de tu caja» con y sin `retroactivo`, solo el
+       vínculo, destinos que no pasan y caja ya fondeada; la llave en
+       detalle y lista) y `caja-chica.controller.caja-propia.spec.ts` (el
+       403 con su `code`).
 
 ## Convenciones NestJS
 
@@ -15903,6 +15980,17 @@ mantenimientos, errores, huerfanos_borrados, desde, hasta, nota}`; nunca
   `lib/admin/facturas-emitidas.ts` (lectura, formulario y aviso ámbar).
 
 ## Migraciones y despliegue
+
+- **DESPLIEGUE DEL 0.0.166 (30-dic-2026; invariante 159, una caja que nadie
+  fondea solo la mueven su dueño y Dirección).** Sin migración; pyservices
+  no cambia. Orden: API ⇒ panel (el panel nuevo distingue el motivo y deja
+  «colgarla de tu caja» en Usuarios; el panel previo con el API nuevo esconde
+  los controles igual, pero dice «la fondea otra caja» también en la caja
+  madre y no ofrece colgarla hasta que se despliegue). `GET /v1/version` =
+  0.0.166. Ningún número se mueve. Lo que cambia: Administración y
+  Facturación ya no mueven la caja madre ni las cajas sueltas (403
+  `CAJA_AJENA_SOLO_CONSULTA`); las mueven su dueño y Dirección. Quien mueve
+  una caja puede colgar de ella una caja suelta (solo el vínculo).
 
 - **DESPLIEGUE DEL 0.0.165 (30-dic-2026; invariante 158, una caja fondeada
   por otra solo la mueven quien la fondea y Dirección).** Sin migración;

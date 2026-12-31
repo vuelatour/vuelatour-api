@@ -282,7 +282,8 @@ export const MENSAJE_CAJA_SOLO_DIRECCION =
 // Quien abre SU caja, y esa caja la fondea otra (`fondo_origen_id`), la
 // consulta pero no la mueve: reposiciones, cambios de fondo, cierre,
 // reapertura, vínculo y correcciones los hace quien se la fondea. Dirección
-// no tiene la veda. Una caja sin madre (la caja madre misma) tampoco.
+// no tiene la veda. Una caja sin madre (la caja madre misma) sigue siendo de
+// su dueño: esa la cuida la invariante 159, más abajo.
 
 /** Lo mínimo de un fondo para saber si es la caja PROPIA fondeada por otra. */
 export interface FondoConOrigen {
@@ -317,7 +318,7 @@ export const MENSAJE_CAJA_PROPIA_SOLO_CONSULTA =
 // la mueven SOLO el dueño de la caja que la fondea y Dirección; el resto de
 // la oficina la consulta. La caja propia fondeada (arriba) es el caso
 // particular de esta regla y conserva su código y su texto. Una caja que
-// nadie fondea (la caja madre misma) no cambia.
+// nadie fondea (la caja madre misma) no entra aquí: es la invariante 159.
 
 /**
  * ¿Este actor tiene en SOLO CONSULTA una caja que fondea otra, por no ser
@@ -340,8 +341,9 @@ export function cajaFondeadaSoloConsulta(
 }
 
 /**
- * ¿Quien pregunta NO mueve esta caja? Las dos reglas juntas (la propia y la
- * fondeada por una caja que no es la suya), con el dueño de la madre ya leído.
+ * ¿Quien pregunta NO mueve esta caja? Las tres reglas juntas (la propia
+ * fondeada, la fondeada por una caja que no es la suya y la que nadie fondea
+ * y es de otra persona), con el dueño de la madre ya leído.
  */
 export function cajaSoloConsulta(
   actorId: string | null | undefined,
@@ -351,6 +353,7 @@ export function cajaSoloConsulta(
 ): boolean {
   return (
     cajaPropiaSoloConsulta(actorId, actorRol, fondo) ||
+    cajaAjenaSoloConsulta(actorId, actorRol, fondo) ||
     cajaFondeadaSoloConsulta(actorId, actorRol, fondo, madreUsuarioId)
   );
 }
@@ -365,6 +368,62 @@ export function mensajeCajaFondeadaSoloConsulta(
   return nombre
     ? `Esta caja la fondea la caja de ${nombre}: solo ${nombre} y Dirección la mueven. Tú solo la consultas.`
     : 'Esta caja la fondea otra caja: solo quien la fondea y Dirección la mueven. Tú solo la consultas.';
+}
+
+// ===== Caja que NADIE fondea: la mueven su dueño y Dirección =====
+// (30-dic-2026, API 0.0.166, invariante 159)
+//
+// Decisión de Dirección que cierra la regla anterior: «sí, restringe también
+// la caja madre y las cajas sin madre». Una caja sin `fondo_origen_id` (la
+// caja madre misma, o una caja suelta) la mueven SOLO la persona dueña de esa
+// caja y Dirección; el resto de la oficina la consulta. Con las tres reglas,
+// toda caja tiene una sola persona que la mueve además de Dirección: quien la
+// fondea si alguien la fondea, y si no, su dueño.
+
+/**
+ * ¿Este actor tiene en SOLO CONSULTA una caja que nadie fondea, por no ser
+ * su dueño ni Dirección? Sin dueño conocido no hay a quién reconocer y solo
+ * Dirección la mueve (mismo criterio que la caja madre que no se pudo leer).
+ * Sin persona o sin rol conocidos no se afirma nada: el controller pasa los
+ * dos en cada ruta y una llamada interna no lleva la veda.
+ */
+export function cajaAjenaSoloConsulta(
+  actorId: string | null | undefined,
+  actorRol: RolLike,
+  fondo: FondoConOrigen | null | undefined,
+): boolean {
+  if (!fondo || fondo.fondo_origen_id != null) return false;
+  if (!actorId || !actorRol) return false;
+  if (esDireccion(actorRol)) return false;
+  return fondo.usuario_id !== actorId;
+}
+
+export const CODIGO_CAJA_AJENA_SOLO_CONSULTA = 'CAJA_AJENA_SOLO_CONSULTA';
+
+/**
+ * ¿Un rol puede mover cajas chicas? Espejo de GESTION del controller de caja
+ * chica (ADMIN y FACTURACION) más Dirección, que pasa todo `@Roles`. Solo
+ * redacta el texto del 403: el permiso lo da el guard.
+ */
+export function rolMueveCajas(rol: RolLike): boolean {
+  return esDireccion(rol) || rol === Rol.ADMIN || rol === Rol.FACTURACION;
+}
+
+/**
+ * Texto del 403: nombra al dueño cuando se sabe, y solo dice que él la mueve
+ * si su rol mueve cajas (la caja suelta de un piloto la mueve solo Dirección).
+ */
+export function mensajeCajaAjenaSoloConsulta(
+  nombreDueno?: string | null,
+  duenoLaMueve = false,
+): string {
+  const nombre = typeof nombreDueno === 'string' ? nombreDueno.trim() : '';
+  if (!nombre) {
+    return 'Esta caja es de otra persona y ninguna caja la fondea: solo quien la tiene a su nombre y Dirección la mueven. Tú solo la consultas.';
+  }
+  return duenoLaMueve
+    ? `Esta caja es de ${nombre} y ninguna caja la fondea: solo ${nombre} y Dirección la mueven. Tú solo la consultas.`
+    : `Esta caja es de ${nombre} y ninguna caja la fondea: solo Dirección la mueve. Tú solo la consultas.`;
 }
 
 // ===== Usuarios =====

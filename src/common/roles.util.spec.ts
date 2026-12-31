@@ -4,6 +4,7 @@ import {
   CATEGORIAS_SOLO_DIRECCION,
   CATEGORIA_GASTOS_PERSONALES,
   CATEGORIA_NOMINA,
+  CODIGO_CAJA_AJENA_SOLO_CONSULTA,
   CODIGO_CAJA_FONDEADA_SOLO_CONSULTA,
   CODIGO_CAJA_PROPIA_SOLO_CONSULTA,
   CODIGO_CAJA_SOLO_DIRECCION,
@@ -24,6 +25,7 @@ import {
   ROLES_NOMINA_POR_ROL,
   actorPuedeAsignarRol,
   actorPuedeTocarUsuario,
+  cajaAjenaSoloConsulta,
   cajaFondeadaSoloConsulta,
   cajaPropiaSoloConsulta,
   cajaSoloConsulta,
@@ -38,12 +40,14 @@ import {
   esDireccion,
   finanzasParaRol,
   fondoEsDeDireccion,
+  mensajeCajaAjenaSoloConsulta,
   mensajeCajaFondeadaSoloConsulta,
   mensajeCategoriaVedada,
   rolAdmiteAccesoPorPersona,
   rolEntraAGastosPersonales,
   rolEntraAModulo,
   rolEntraANomina,
+  rolMueveCajas,
   rolVeFondo,
   rolVedaCategoria,
   rolesDestinatarios,
@@ -443,16 +447,26 @@ describe('roles.util — Dirección y Administración', () => {
         expect(cajaFondeadaSoloConsulta(YO, rol, deOtro, MADRE)).toBe(false);
       }
     });
-    it('`cajaSoloConsulta` junta las dos reglas: la propia y la fondeada por otra', () => {
+    it('`cajaSoloConsulta` junta las tres reglas: la propia, la fondeada por otra y la que nadie fondea', () => {
       // La propia fondeada: también sin rol conocido (regla del 28-dic).
       expect(cajaSoloConsulta(YO, 'ADMIN', mia, MADRE)).toBe(true);
       expect(cajaSoloConsulta(YO, undefined, mia, MADRE)).toBe(true);
       // La de otro, fondeada por una caja que no es la mía.
       expect(cajaSoloConsulta(YO, 'ADMIN', deOtro, MADRE)).toBe(true);
-      // Quien la fondea, Dirección y la caja sin madre.
+      // La que nadie fondea y es de otra persona (invariante 159).
+      expect(cajaSoloConsulta(YO, 'ADMIN', sinMadre, null)).toBe(true);
+      // Quien la fondea, Dirección y la caja sin madre de quien pregunta.
       expect(cajaSoloConsulta(MADRE, 'ADMIN', deOtro, MADRE)).toBe(false);
       expect(cajaSoloConsulta(YO, 'DIRECCION', mia, MADRE)).toBe(false);
-      expect(cajaSoloConsulta(YO, 'ADMIN', sinMadre, null)).toBe(false);
+      expect(cajaSoloConsulta(YO, 'DIRECCION', sinMadre, null)).toBe(false);
+      expect(
+        cajaSoloConsulta(
+          YO,
+          'ADMIN',
+          { usuario_id: YO, fondo_origen_id: null },
+          null,
+        ),
+      ).toBe(false);
     });
     it('código y texto del 403: nombra a quien la fondea cuando se sabe', () => {
       expect(CODIGO_CAJA_FONDEADA_SOLO_CONSULTA).toBe(
@@ -464,6 +478,91 @@ describe('roles.util — Dirección y Administración', () => {
       for (const sinNombre of [null, undefined, '', '   ']) {
         expect(mensajeCajaFondeadaSoloConsulta(sinNombre)).toBe(
           'Esta caja la fondea otra caja: solo quien la fondea y Dirección la mueven. Tú solo la consultas.',
+        );
+      }
+    });
+  });
+
+  describe('caja chica que nadie fondea: la mueven su dueño y Dirección (invariante 159)', () => {
+    const YO = 'u-yo';
+    const mia = { usuario_id: YO, fondo_origen_id: null };
+    const deOtro = { usuario_id: 'u-otro', fondo_origen_id: null };
+
+    it('quien no es su dueño solo la consulta, con cualquier rol que no sea Dirección', () => {
+      for (const rol of ['ADMIN', 'FACTURACION', 'COORDINADOR', 'SOCIO']) {
+        expect(cajaAjenaSoloConsulta(YO, rol, deOtro)).toBe(true);
+      }
+      // Sin `fondo_origen_id` en la fila es lo mismo que null.
+      expect(cajaAjenaSoloConsulta(YO, 'ADMIN', { usuario_id: 'u-otro' })).toBe(
+        true,
+      );
+    });
+    it('su dueño la mueve', () => {
+      expect(cajaAjenaSoloConsulta(YO, 'ADMIN', mia)).toBe(false);
+      expect(cajaAjenaSoloConsulta(YO, 'FACTURACION', mia)).toBe(false);
+    });
+    it('Dirección la mueve siempre', () => {
+      expect(cajaAjenaSoloConsulta(YO, 'DIRECCION', deOtro)).toBe(false);
+      expect(cajaAjenaSoloConsulta(YO, 'DIRECCION', mia)).toBe(false);
+    });
+    it('una caja que fondea otra no entra en esta regla (es la 157 o la 158)', () => {
+      expect(
+        cajaAjenaSoloConsulta(YO, 'ADMIN', {
+          usuario_id: 'u-otro',
+          fondo_origen_id: 'f-madre',
+        }),
+      ).toBe(false);
+      expect(cajaAjenaSoloConsulta(YO, 'ADMIN', null)).toBe(false);
+    });
+    it('sin dueño conocido solo queda Dirección', () => {
+      for (const dueno of [null, undefined]) {
+        const sinDueno = { usuario_id: dueno, fondo_origen_id: null };
+        expect(cajaAjenaSoloConsulta(YO, 'ADMIN', sinDueno)).toBe(true);
+        expect(cajaAjenaSoloConsulta(YO, 'DIRECCION', sinDueno)).toBe(false);
+      }
+    });
+    it('sin persona o sin rol conocidos no se afirma nada (una llamada interna no lleva la veda)', () => {
+      for (const actor of [null, undefined, '']) {
+        expect(cajaAjenaSoloConsulta(actor, 'ADMIN', deOtro)).toBe(false);
+      }
+      for (const rol of [null, undefined, '']) {
+        expect(cajaAjenaSoloConsulta(YO, rol, deOtro)).toBe(false);
+      }
+    });
+    it('`rolMueveCajas`: los roles de gestión de caja chica y Dirección', () => {
+      for (const rol of ['ADMIN', 'FACTURACION', 'DIRECCION']) {
+        expect(rolMueveCajas(rol)).toBe(true);
+      }
+      for (const rol of [
+        'PILOTO',
+        'MECANICO',
+        'COORDINADOR',
+        'SOCIO',
+        'ANALISTA',
+        null,
+        undefined,
+        '',
+      ]) {
+        expect(rolMueveCajas(rol)).toBe(false);
+      }
+    });
+    it('código y texto del 403: nombra al dueño y solo dice que la mueve si su rol mueve cajas', () => {
+      expect(CODIGO_CAJA_AJENA_SOLO_CONSULTA).toBe('CAJA_AJENA_SOLO_CONSULTA');
+      expect(mensajeCajaAjenaSoloConsulta('Encargada de caja', true)).toBe(
+        'Esta caja es de Encargada de caja y ninguna caja la fondea: solo Encargada de caja y Dirección la mueven. Tú solo la consultas.',
+      );
+      // La caja suelta de un piloto: el piloto no mueve cajas.
+      for (const texto of [
+        mensajeCajaAjenaSoloConsulta('Piloto Ejemplo', false),
+        mensajeCajaAjenaSoloConsulta('Piloto Ejemplo'),
+      ]) {
+        expect(texto).toBe(
+          'Esta caja es de Piloto Ejemplo y ninguna caja la fondea: solo Dirección la mueve. Tú solo la consultas.',
+        );
+      }
+      for (const sinNombre of [null, undefined, '', '   ']) {
+        expect(mensajeCajaAjenaSoloConsulta(sinNombre, true)).toBe(
+          'Esta caja es de otra persona y ninguna caja la fondea: solo quien la tiene a su nombre y Dirección la mueven. Tú solo la consultas.',
         );
       }
     });

@@ -12,17 +12,21 @@ import {
 import { SupabaseService } from '../supabase/supabase.service';
 import type { Rol } from '../../common/types/auth.types';
 import {
+  CODIGO_CAJA_AJENA_SOLO_CONSULTA,
   CODIGO_CAJA_FONDEADA_SOLO_CONSULTA,
   CODIGO_CAJA_PROPIA_SOLO_CONSULTA,
   CODIGO_CAJA_SOLO_DIRECCION,
   MENSAJE_CAJA_PROPIA_SOLO_CONSULTA,
   MENSAJE_CAJA_SOLO_DIRECCION,
+  cajaAjenaSoloConsulta,
   cajaFondeadaSoloConsulta,
   cajaPropiaSoloConsulta,
   cajaSoloConsulta,
   esAdministracion,
   esDireccion,
+  mensajeCajaAjenaSoloConsulta,
   mensajeCajaFondeadaSoloConsulta,
+  rolMueveCajas,
   rolVeFondo,
   type FondoConDueno,
   type FondoConOrigen,
@@ -723,15 +727,18 @@ export class CajaChicaService {
   }
 
   /**
-   * QUIÉN MUEVE UNA CAJA (invariantes 157 y 158). Va en TODA escritura del
-   * fondo y de sus movimientos, justo después de `assertFondoVisible`:
+   * QUIÉN MUEVE UNA CAJA (invariantes 157, 158 y 159). Va en TODA escritura
+   * del fondo y de sus movimientos, justo después de `assertFondoVisible`:
    *  · la caja PROPIA fondeada por otra no la mueve su dueño (403
    *    `CAJA_PROPIA_SOLO_CONSULTA`);
+   *  · una caja que NADIE fondea (la caja madre, una caja suelta) la mueven
+   *    SOLO su dueño y Dirección (30-dic-2026; 403
+   *    `CAJA_AJENA_SOLO_CONSULTA`);
    *  · una caja fondeada por otra la mueven SOLO quien la fondea (el dueño
    *    de la caja madre) y Dirección (30-dic-2026; 403
    *    `CAJA_FONDEADA_SOLO_CONSULTA`).
-   * Una caja que nadie fondea no cambia. A la caja madre solo se le lee el
-   * dueño cuando de eso depende la respuesta.
+   * A la caja madre solo se le lee el dueño cuando de eso depende la
+   * respuesta.
    */
   private async assertCajaLaMueve(
     fondo: unknown,
@@ -740,6 +747,16 @@ export class CajaChicaService {
   ): Promise<void> {
     this.assertCajaNoEsPropia(fondo, actorId, actorRol);
     const f = fondo as FondoConOrigen;
+    if (cajaAjenaSoloConsulta(actorId, actorRol, f)) {
+      const dueno = (fondo as FondoConDueno & { usuario?: unknown }).usuario;
+      throw new ForbiddenException({
+        message: mensajeCajaAjenaSoloConsulta(
+          nombreEmbed(dueno),
+          rolMueveCajas((dueno as { rol?: string | null } | null)?.rol),
+        ),
+        error: CODIGO_CAJA_AJENA_SOLO_CONSULTA,
+      });
+    }
     if (!cajaFondeadaSoloConsulta(actorId, actorRol, f, null)) return;
     const madre = await this.duenoDeCaja(f.fondo_origen_id as string);
     if (!cajaFondeadaSoloConsulta(actorId, actorRol, f, madre?.usuario_id)) {
@@ -763,6 +780,7 @@ export class CajaChicaService {
   ): Promise<boolean | undefined> {
     const f = fondo as FondoConOrigen;
     if (cajaPropiaSoloConsulta(actorId, actorRol, f)) return true;
+    if (cajaAjenaSoloConsulta(actorId, actorRol, f)) return true;
     if (!cajaFondeadaSoloConsulta(actorId, actorRol, f, null)) return false;
     try {
       const madre = await this.duenoDeCaja(f.fondo_origen_id as string);
@@ -868,18 +886,74 @@ export class CajaChicaService {
     );
   }
 
+  /** ¿Este actor mueve la caja? `assertCajaLaMueve` como pregunta. */
+  private async mueveLaCaja(
+    fondo: unknown,
+    actorId?: string | null,
+    actorRol?: Rol,
+  ): Promise<boolean> {
+    try {
+      await this.assertCajaLaMueve(fondo, actorId, actorRol);
+      return true;
+    } catch (err) {
+      if (err instanceof ForbiddenException) return false;
+      throw err;
+    }
+  }
+
   /**
-   * ESCRITURAS: las vedas (invariantes 122, 157 y 158) a partir del id del
-   * fondo. Ninguna aplica a Dirección, que no paga la lectura.
+   * «COLGARLA DE TU CAJA» (invariante 159), la única salida de la veda de
+   * una caja que nadie fondea: quien mueve la caja DESTINO puede ponerle ese
+   * destino como `fondo_origen_id` a una caja suelta que no es suya, siempre
+   * que el guardado no traiga NADA más (solo el vínculo y, si acaso,
+   * `retroactivo`). Así la dueña de la caja madre da de alta la caja de un
+   * colaborador y la pasa a fondearse de la suya sin pedir a Dirección; desde
+   * ese momento la mueve por la invariante 158. No abre nada más: ni monto,
+   * ni notas, ni cierre en el mismo guardado, ni colgarla de una caja que el
+   * actor no mueve (tampoco de la de Dirección: invariante 122).
+   */
+  private async esColgarDeSuCaja(
+    fondo: unknown,
+    dto: UpdateFondoDto,
+    actorId?: string | null,
+    actorRol?: Rol,
+  ): Promise<boolean> {
+    const destino = dto.fondo_origen_id;
+    if (typeof destino !== 'string') return false;
+    const traeAlgoMas = Object.entries(dto).some(
+      ([llave, valor]) =>
+        valor !== undefined &&
+        llave !== 'fondo_origen_id' &&
+        llave !== 'retroactivo',
+    );
+    if (traeAlgoMas) return false;
+    if (!cajaAjenaSoloConsulta(actorId, actorRol, fondo as FondoConOrigen)) {
+      return false;
+    }
+    if (destino === (fondo as { id?: unknown }).id) return false;
+    const madre = await this.findFondo(destino);
+    if (!rolVeFondo(actorRol, madre as unknown as FondoConDueno)) return false;
+    return this.mueveLaCaja(madre, actorId, actorRol);
+  }
+
+  /**
+   * ESCRITURAS: las vedas (invariantes 122, 157, 158 y 159) a partir del id
+   * del fondo. Ninguna aplica a Dirección, que no paga la lectura. `dto` solo
+   * lo pasa el PATCH del fondo: decide si el guardado es «colgarla de tu
+   * caja», la única escritura que alguien hace sobre una caja suelta ajena.
    */
   private async assertFondoIdGestionable(
     fondoId: string,
     actorId?: string | null,
     actorRol?: Rol,
+    dto?: UpdateFondoDto,
   ): Promise<void> {
     if (esDireccion(actorRol)) return;
     const fondo = await this.findFondo(fondoId);
     this.assertFondoVisible(fondo as unknown as FondoConDueno, actorRol);
+    if (dto && (await this.esColgarDeSuCaja(fondo, dto, actorId, actorRol))) {
+      return;
+    }
     await this.assertCajaLaMueve(fondo, actorId, actorRol);
   }
 
@@ -1539,7 +1613,7 @@ export class CajaChicaService {
     userId: string,
     actorRol?: Rol,
   ) {
-    await this.assertFondoIdGestionable(id, userId, actorRol);
+    await this.assertFondoIdGestionable(id, userId, actorRol, dto);
     if (Object.keys(dto).length === 0) return this.findFondo(id);
     // CAJAS VINCULADAS (20-ago-2026): validar el vínculo ANTES de escribir.
     // `retroactivo` es una instrucción, no una columna — se separa del patch.
